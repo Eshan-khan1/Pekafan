@@ -1,0 +1,16 @@
+{
+  "name": "pekafan-report-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/api.test.mjs",
+    "db:migrate:local": "wrangler d1 migrations apply pekafan-reports --local"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251229.0",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.54.0"
+  }
+}

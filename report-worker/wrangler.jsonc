@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pekafan-reports",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-29",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "ALLOW_LOCALHOST_CORS": "false"
+  },
+  "secrets": {
+    "required": ["ADMIN_SECRET", "IP_HASH_SALT"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pekafan-reports",
+      "database_id": "5875c443-a30c-4e55-9f41-f3f5f16506b5",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

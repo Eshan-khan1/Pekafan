@@ -25,3 +25,11 @@ Resources/AppIcon.icns
 Resources/AppIcon-1024.png
 Resources/dmg-background.png
 Resources/dmg-background@2x.png
+
+# Node / Cloudflare Worker
+node_modules/
+report-worker/node_modules/
+report-worker/.wrangler/
+report-worker/.dev.vars
+.dev.vars
+.wrangler/
