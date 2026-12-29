@@ -1,8 +1,8 @@
-# MacmonDash
+# Pekafan
 
 ## Live Apple Silicon monitoring with fan control
 
-A native Mac window for CPU, GPU, RAM, power, and temperature — plus fan sliders and a menu bar that keeps watching when you close the dashboard.
+Pekafan is a free, native Mac app for Apple Silicon (macOS 14 or later). It shows live CPU, GPU, RAM, power, and temperature, with fan sliders and a menu bar that keeps watching when you close the dashboard. [Visit the Pekafan website](https://eshan-khan1.github.io/Pekafan/).
 
 [![Download for Mac](https://img.shields.io/badge/-Download%20for%20Mac-111111?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Eshan-khan1/Pekafan/releases/latest/download/Pekafan.dmg)
 
@@ -32,7 +32,7 @@ Keyboard in the dashboard: `q` quit · `c` colour · `v` view · `-`/`+` samplin
 
 ## Trust
 
-Monitoring needs nothing special. Fan control and CLEAN’s cache flush use a small privileged helper — MacmonDash explains and asks before installing it:
+Monitoring needs nothing special. Fan control and CLEAN’s cache flush use a small privileged helper — Pekafan explains and asks before installing it:
 
 | Feature | Why admin |
 |---|---|
