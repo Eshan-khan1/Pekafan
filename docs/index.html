@@ -22,22 +22,31 @@
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    "name": "Pekafan",
-    "description": "Pekafan is a free, native Mac app for Apple Silicon on macOS 14 or later. It shows live CPU, GPU, RAM, power, and temperature, and lets you control fan speed.",
-    "url": "https://eshan-khan1.github.io/Pekafan/",
-    "image": "https://eshan-khan1.github.io/Pekafan/dashboard.png",
-    "applicationCategory": "UtilitiesApplication",
-    "operatingSystem": "macOS 14 or later, Apple Silicon",
-    "downloadUrl": "https://github.com/Eshan-khan1/Pekafan/releases/latest/download/Pekafan.dmg",
-    "license": "https://github.com/Eshan-khan1/Pekafan/blob/main/LICENSE",
-    "isAccessibleForFree": true,
-    "offers": {
-      "@type": "Offer",
-      "price": 0,
-      "priceCurrency": "USD"
-    },
-    "sameAs": "https://github.com/Eshan-khan1/Pekafan"
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "name": "Pekafan",
+        "url": "https://eshan-khan1.github.io/Pekafan/"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "Pekafan",
+        "description": "Pekafan is a free, native Mac app for Apple Silicon on macOS 14 or later. It shows live CPU, GPU, RAM, power, and temperature, and lets you control fan speed.",
+        "url": "https://eshan-khan1.github.io/Pekafan/",
+        "image": "https://eshan-khan1.github.io/Pekafan/dashboard.png",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "macOS 14 or later, Apple Silicon",
+        "downloadUrl": "https://github.com/Eshan-khan1/Pekafan/releases/latest/download/Pekafan.dmg",
+        "license": "https://github.com/Eshan-khan1/Pekafan/blob/main/LICENSE",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": 0,
+          "priceCurrency": "USD"
+        },
+        "sameAs": "https://github.com/Eshan-khan1/Pekafan"
+      }
+    ]
   }
   </script>
   <link rel="icon" type="image/png" href="icon.png">
@@ -314,10 +323,10 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           </div>
 
           <!-- COMPONENT: typography-display -->
-          <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg" class="enter-lead font-display text-display-lg-mobile md:text-display-lg text-light-on-surface dark:text-dark-on-surface text-balance">Live Apple Silicon monitoring, with direct fan control.</h1>
+          <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-lg" class="enter-lead font-display text-display-lg-mobile md:text-display-lg text-light-on-surface dark:text-dark-on-surface text-balance">Pekafan: live Apple Silicon monitoring, with direct fan control.</h1>
 
           <!-- COMPONENT: typography-body -->
-          <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" data-design-text-token="body-lg" class="enter-support font-body text-body-lg text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-prose text-pretty">A native Mac window for CPU, GPU, RAM, power, and temperature — plus dual SMC fan sliders, one-click RAM clean, and a menu bar watcher that keeps running when you close the dashboard.</p>
+          <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" data-design-text-token="body-lg" class="enter-support font-body text-body-lg text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-prose text-pretty">Pekafan is a native Mac window for CPU, GPU, RAM, power, and temperature — plus dual SMC fan sliders, one-click RAM clean, and a menu bar watcher that keeps running when you close the dashboard.</p>
 
           <div class="enter-actions flex flex-wrap items-center justify-center gap-gutter-md pt-gutter-xs">
             <!-- COMPONENT: button-with-icon -->
@@ -436,14 +445,14 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             </p>
 
             <div class="p-gutter-md rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-gutter-sm font-mono text-mono-sm">
-              <div class="text-light-primary dark:text-dark-primary">MacmonDash.app</div>
+              <div class="text-light-primary dark:text-dark-primary">Pekafan.app</div>
               <div class="pl-3 border-l border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 <span>SwiftTerm → macmon 0.7.2 (TUI)</span>
                 <span>MetricsPipe → macmon10 pipe (JSON)</span>
                 <span>Overlays → Fans, Temp, Power, CLEAN</span>
               </div>
-              <div class="py-1 text-light-outline dark:text-dark-outline">↓ unix socket (/var/run/macmondash-fan.sock)</div>
-              <div class="text-light-secondary dark:text-dark-secondary">macmondash-fanhelper (LaunchDaemon)</div>
+              <div class="py-1 text-light-outline dark:text-dark-outline">↓ unix socket (/var/run/pekafan-fan.sock)</div>
+              <div class="text-light-secondary dark:text-dark-secondary">pekafan-fanhelper (LaunchDaemon)</div>
               <div class="pl-3 border-l border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 <span>Commands: VERSION, PING, SET, AUTO, PURGE</span>
                 <span>RPM clamped 0–20,000 · 30s watchdog → auto</span>
@@ -497,7 +506,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
 
             <div class="p-gutter-md rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
               <span class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">Remove helper anytime from the app menu or CLI:</span>
-              <code class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">MacmonDash --uninstall-fan-helper</code>
+              <code class="font-mono text-mono-sm text-light-primary dark:text-dark-primary">Pekafan --uninstall-fan-helper</code>
             </div>
           </div>
 
@@ -524,7 +533,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
                 Drag the app into Applications. On first launch, approve in System Settings → Privacy &amp; Security → Open Anyway, or clear quarantine from Terminal. Screenshots are on the <a href="support/" class="text-light-primary dark:text-dark-primary underline underline-offset-2">Support</a> page.
               </p>
               <div class="p-3 rounded bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-gutter-sm">
-                <code id="cmd-xattr" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface overflow-x-auto">xattr -dr com.apple.quarantine /Applications/MacmonDash.app</code>
+                <code id="cmd-xattr" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface overflow-x-auto">xattr -dr com.apple.quarantine /Applications/Pekafan.app</code>
                 <!-- COMPONENT: button-icon -->
                 <button data-copy-target="cmd-xattr" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Copy quarantine command" class="pressable shrink-0 inline-flex items-center justify-center w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant hover:border-dark-primary">
                   <span class="material-symbols-outlined text-label-lg" aria-hidden="true">content_copy</span>
@@ -547,7 +556,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
                 <p data-design-text-token="label-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">XCODE 26 · SWIFT 6.2+</p>
               </header>
               <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-pretty">
-                Clone the repository and run the packaging script to build <code class="font-mono text-mono-sm text-dark-primary">MacmonDash.app</code> directly into <code class="font-mono text-mono-sm text-dark-primary">/Applications</code>:
+                Clone the repository and run the packaging script to build <code class="font-mono text-mono-sm text-dark-primary">Pekafan.app</code> directly into <code class="font-mono text-mono-sm text-dark-primary">/Applications</code>:
               </p>
               <div class="p-3 rounded bg-light-surface-container-lowest dark:bg-dark-surface-container-lowest border border-light-outline-variant dark:border-dark-outline-variant flex items-start justify-between gap-gutter-sm">
                 <pre id="cmd-build" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface overflow-x-auto">git clone https://github.com/Eshan-khan1/Pekafan.git

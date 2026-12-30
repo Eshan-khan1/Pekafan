@@ -41,16 +41,16 @@ Monitoring needs nothing special. Fan control and CLEAN’s cache flush use a sm
 
 On **Allow**, macOS shows its own password dialog (the app never sees your password). Installed:
 
-- `/usr/local/libexec/macmondash-fanhelper`
-- `/Library/LaunchDaemons/com.local.macmondash.fanhelper.plist`
-- socket `/var/run/macmondash-fan.sock` · log `/var/log/macmondash-fanhelper.log`
+- `/usr/local/libexec/pekafan-fanhelper`
+- `/Library/LaunchDaemons/com.local.pekafan.fanhelper.plist`
+- socket `/var/run/pekafan-fan.sock` · log `/var/log/pekafan-fanhelper.log`
 
 The helper accepts only `VERSION`, `PING`, `SET`, `AUTO`, and `PURGE`. RPM is clamped to 0–20 000. Thirty seconds without a ping while fans are manual → fans back to macOS.
 
-**Remove anytime:** **MacmonDash → Remove Fan Helper…**, or:
+**Remove anytime:** **Pekafan → Remove Fan Helper…**, or:
 
 ```sh
-sudo /Applications/MacmonDash.app/Contents/MacOS/MacmonDash --uninstall-fan-helper
+sudo /Applications/Pekafan.app/Contents/MacOS/Pekafan --uninstall-fan-helper
 ```
 
 Temps, fan RPM, and power stay on your Mac. No accounts, no analytics. The only network use is an optional check of GitHub Releases for updates (and links you open yourself).
@@ -60,9 +60,9 @@ Temps, fan RPM, and power stay on your Mac. No accounts, no analytics. The only 
 ## Build from source
 
 ```sh
-git clone https://github.com/Eshan-khan1/MacmonDash.git
-cd MacmonDash
-./Scripts/package-app.sh          # builds, assembles dist/MacmonDash.app, installs to /Applications
+git clone https://github.com/Eshan-khan1/Pekafan.git
+cd Pekafan
+./Scripts/package-app.sh          # builds, assembles dist/Pekafan.app, installs to /Applications
 ./Scripts/make-release.sh 1.0.0   # builds .zip + .dmg into dist/ (no install)
 ```
 
@@ -71,7 +71,7 @@ Needs Xcode 26 / Swift 6.2 or newer (SwiftTerm 1.99 requires it). Release DMGs n
 ## How it works
 
 ```
-┌───────────────────────── MacmonDash.app ──────────────────────────┐
+┌───────────────────────── Pekafan.app ─────────────────────────────┐
 │ SwiftTerm ── runs ──▶ macmon 0.7.2 (TUI, drawn as-is)              │
 │ MetricsPipe ─ runs ─▶ macmon10 pipe  (fans, temps, power as JSON)  │
 │ Overlays on the terminal grid: fans+sliders, Temp, Power, CLEAN    │
@@ -79,7 +79,7 @@ Needs Xcode 26 / Swift 6.2 or newer (SwiftTerm 1.99 requires it). Release DMGs n
 └──────────────┬────────────────────────────────────────────────────┘
                │ unix socket  (SET / AUTO / PURGE / PING / VERSION)
 ┌──────────────▼────────────────────────────────────────────────────┐
-│ macmondash-fanhelper (LaunchDaemon, root)                          │
+│ pekafan-fanhelper (LaunchDaemon, root)                             │
 │ AppleSMC writes for fan mode/target · purge · 30 s watchdog → auto │
 └───────────────────────────────────────────────────────────────────┘
 ```

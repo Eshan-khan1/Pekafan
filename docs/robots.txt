@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://eshan-khan1.github.io/Pekafan/sitemap.xml
