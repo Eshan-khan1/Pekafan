@@ -39,14 +39,26 @@ struct PackageTemps: Equatable {
   var tpg: Double = 0
   /// Average of `gas gauge battery` (°C).
   var battery: Double = 0
+  /// Average of real CPU/GPU/SoC die sensors when package `PMU TP*s/g` are absent.
+  var dieFallback: Double = 0
+  /// Average of any other real non-calibration IOHID temperature sensors.
+  var otherFallback: Double = 0
   var hottest: Double { max(tps, tpg) }
   var isValid: Bool { tps > 1 || tpg > 1 }
+  /// Display-only cascade. Never fabricates a value.
+  var displayFallback: Double {
+    if hottest > 1 { return hottest }
+    if dieFallback > 1 { return dieFallback }
+    if otherFallback > 1 { return otherFallback }
+    if battery > 1 { return battery }
+    return 0
+  }
 }
 
 private struct NamedService {
   let service: HIDService
   let kind: Kind
-  enum Kind { case tps, tpg, battery }
+  enum Kind { case tps, tpg, battery, die, other }
 }
 
 enum TempProbe {
@@ -75,6 +87,8 @@ enum TempProbe {
     var sVals: [Double] = []
     var gVals: [Double] = []
     var batVals: [Double] = []
+    var dieVals: [Double] = []
+    var otherVals: [Double] = []
     for item in cached {
       guard let event = HIDServiceCopyEvent(item.service, kIOHIDEventTypeTemperature, 0, 0) else {
         continue
@@ -86,13 +100,21 @@ enum TempProbe {
       case .tps: sVals.append(celsius)
       case .tpg: gVals.append(celsius)
       case .battery: batVals.append(celsius)
+      case .die: dieVals.append(celsius)
+      case .other: otherVals.append(celsius)
       }
     }
 
     func avg(_ xs: [Double]) -> Double {
       xs.isEmpty ? 0 : xs.reduce(0, +) / Double(xs.count)
     }
-    return PackageTemps(tps: avg(sVals), tpg: avg(gVals), battery: avg(batVals))
+    return PackageTemps(
+      tps: avg(sVals),
+      tpg: avg(gVals),
+      battery: avg(batVals),
+      dieFallback: avg(dieVals),
+      otherFallback: avg(otherVals)
+    )
   }
 
   private static func refreshCache(_ system: HIDClient) {
@@ -110,7 +132,7 @@ enum TempProbe {
     servicesArray = services
     var next: [NamedService] = []
     let count = CFArrayGetCount(services)
-    next.reserveCapacity(min(count, 32))
+    next.reserveCapacity(min(count, 64))
     for i in 0..<count {
       guard let raw = CFArrayGetValueAtIndex(services, i) else { continue }
       let service = HIDService(mutating: raw)
@@ -121,12 +143,38 @@ enum TempProbe {
       if name.hasPrefix("PMU TP") {
         if name.hasSuffix("s") { next.append(NamedService(service: service, kind: .tps)) }
         else if name.hasSuffix("g") { next.append(NamedService(service: service, kind: .tpg)) }
+        else if !isCalibration(name) {
+          next.append(NamedService(service: service, kind: .die))
+        }
       } else if name.localizedCaseInsensitiveContains("gas gauge battery")
                   || name.localizedCaseInsensitiveContains("battery") {
         next.append(NamedService(service: service, kind: .battery))
+      } else if isCalibration(name) {
+        continue
+      } else if isDieSensor(name) {
+        next.append(NamedService(service: service, kind: .die))
+      } else if !name.localizedCaseInsensitiveContains("gas gauge") {
+        next.append(NamedService(service: service, kind: .other))
       }
     }
     cached = next
     cacheAt = Date()
+  }
+
+  /// CPU/GPU/SoC die names used when `PMU TP*s/g` are missing on this generation.
+  private static func isDieSensor(_ name: String) -> Bool {
+    let n = name.lowercased()
+    if n.hasPrefix("pmu tdie") || n.hasPrefix("pmu2 tdie") { return true }
+    if n.hasPrefix("pmu tp") { return true }
+    if n.contains("eacc mtr temp sensor") { return true }
+    if n.contains("pacc mtr temp sensor") { return true }
+    if n.contains("soc mtr temp sensor") { return true }
+    if n.contains("gpu mtr temp sensor") { return true }
+    if n.contains("pmgr soc die temp sensor") { return true }
+    return false
+  }
+
+  private static func isCalibration(_ name: String) -> Bool {
+    name.localizedCaseInsensitiveContains("tcal")
   }
 }

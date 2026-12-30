@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the MacmonDash DMG Finder background (Docker-style drag-and-drop).
+"""Draw the Pekafan DMG Finder background (Docker-style drag-and-drop).
 
 Writes:
   Resources/dmg-background.png      (540×380, 1×)

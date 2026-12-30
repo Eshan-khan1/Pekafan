@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the MacmonDash app icon: the same bit-graphic fan used in the app,
+"""Render the Pekafan app icon: the same bit-graphic fan used in the app,
 on a black macOS squircle. Produces Resources/AppIcon.icns (+ 1024px PNG).
 
 Port of FanIconView.draw (FanPanelView.swift) — keep the two in sync.

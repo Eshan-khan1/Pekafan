@@ -1,7 +1,7 @@
 import AppKit
 import os.log
 
-private let log = Logger(subsystem: "com.local.macmondash", category: "Helper")
+private let log = Logger(subsystem: "com.local.pekafan", category: "Helper")
 
 /// Why we are about to ask for the privileged helper — shapes the dialog text.
 enum HelperReason {
@@ -78,7 +78,7 @@ final class HelperSetup {
   /// "Remove Fan Helper…" — confirm, then uninstall with one admin prompt.
   func removeHelper(window: NSWindow?, completion: @escaping (Bool) -> Void) {
     let alert = NSAlert()
-    alert.messageText = "Remove the MacmonDash fan helper?"
+    alert.messageText = "Remove the Pekafan fan helper?"
     alert.informativeText = """
       Fans return to automatic control and the background helper is deleted \
       from your Mac. You can install it again any time from this menu.
@@ -116,9 +116,9 @@ final class HelperSetup {
     let updating = state == .needsUpdate
     switch reason {
     case .welcome:
-      alert.messageText = "Welcome to MacmonDash"
+      alert.messageText = "Welcome to Pekafan"
       alert.informativeText = """
-        MacmonDash shows live CPU, GPU, RAM, power and temperature for your Mac. \
+        Pekafan shows live CPU, GPU, RAM, power and temperature for your Mac. \
         Monitoring needs no special permission.
 
         Fan control needs a small helper that runs with administrator rights: \
@@ -126,19 +126,19 @@ final class HelperSetup {
         Controller (SMC).
 
         You install the helper once; macOS asks for your password. Fans always \
-        go back to automatic when MacmonDash quits, and the helper itself \
+        go back to automatic when Pekafan quits, and the helper itself \
         returns them to automatic if the app ever stops responding. \
-        You can remove it at any time from the MacmonDash menu.
+        You can remove it at any time from the Pekafan menu.
         """
       alert.addButton(withTitle: "Install Helper…")
       alert.addButton(withTitle: "Not Now")
     case .fans:
-      alert.messageText = updating ? "Fan helper needs an update" : "Allow MacmonDash to control the fans?"
+      alert.messageText = updating ? "Fan helper needs an update" : "Allow Pekafan to control the fans?"
       alert.informativeText = updating
-        ? "This version of MacmonDash includes a newer fan helper. macOS will ask for an administrator password to update it."
+        ? "This version of Pekafan includes a newer fan helper. macOS will ask for an administrator password to update it."
         : """
           Setting fan speed writes to the System Management Controller, which \
-          needs administrator rights. MacmonDash installs a small helper once; \
+          needs administrator rights. Pekafan installs a small helper once; \
           macOS will ask for your password.
 
           Fans return to automatic when the app quits, and the helper restores \
@@ -149,7 +149,7 @@ final class HelperSetup {
     case .menu:
       alert.messageText = updating ? "Update the fan helper?" : "Install the fan helper?"
       alert.informativeText = """
-        The helper runs with administrator rights so MacmonDash can set fan \
+        The helper runs with administrator rights so Pekafan can set fan \
         speed through the SMC. macOS will ask for your password.
         """
       alert.addButton(withTitle: updating ? "Update Helper…" : "Install Helper…")
@@ -166,7 +166,7 @@ final class HelperSetup {
     alert.messageText = "The fan helper could not be installed"
     alert.informativeText = """
       Either the password prompt was cancelled or the helper failed to start. \
-      You can try again from the MacmonDash menu.
+      You can try again from the Pekafan menu.
 
       Log: \(FanDaemon.logPath)
       """
@@ -188,7 +188,7 @@ final class HelperSetup {
           alert.informativeText = "Fan control is available.\n\nHelper: \(FanDaemon.helperPath)\nLaunchDaemon: \(FanDaemon.helperID)"
         case .needsUpdate:
           alert.messageText = "Fan helper is installed but outdated"
-          alert.informativeText = "Choose “Update Fan Helper…” from the MacmonDash menu."
+          alert.informativeText = "Choose “Update Fan Helper…” from the Pekafan menu."
         case .notInstalled:
           alert.messageText = "Fan helper is not installed"
           alert.informativeText = "Monitoring works without it. Fan sliders will offer to install the helper when used."

@@ -12,6 +12,7 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
   private var lastManual0: Double?
   private var lastManual1: Double?
   private var lastTempC: Double = 0
+  private var lastTempSource = ""
   private var lastMode: AppSettings.FanControlMode = .manual
   var onShowDashboard: (() -> Void)?
   /// Full process exit (app-menu Quit only parks to the menu bar).
@@ -21,11 +22,12 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
 
   private let popoverWidth: CGFloat = 280
   private let fanHeight: CGFloat = 116
-  private let stripHeight: CGFloat = 40
+  private let stripHeight: CGFloat = 22
   private let pad: CGFloat = 8
 
   func install() {
     overlay.animationsEnabled = false
+    overlay.showsPercent = false
     if let button = statusItem.button {
       button.image = nil
       button.imagePosition = .noImage
@@ -34,7 +36,7 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
       button.target = self
       button.action = #selector(statusClicked(_:))
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-      button.toolTip = "MacmonDash — click for fans, right-click for menu"
+      button.toolTip = "Pekafan — click for fans, right-click for menu"
     }
 
     let totalH = pad + fanHeight + 4 + stripHeight + pad
@@ -69,12 +71,14 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
     manual0: Double?,
     manual1: Double?,
     tempC: Double,
-    mode: AppSettings.FanControlMode = AppSettings.fanControlMode
+    mode: AppSettings.FanControlMode = AppSettings.fanControlMode,
+    tempSource: String = ""
   ) {
     lastFans = fans
     lastManual0 = manual0
     lastManual1 = manual1
     lastTempC = tempC
+    lastTempSource = tempSource
     lastMode = mode
     if popover.isShown {
       overlay.animationsEnabled = true
@@ -82,6 +86,13 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
       statusStrip.update(fans: fans, tempC: tempC, manual0: manual0, manual1: manual1, mode: mode)
     }
     refreshStatusTitle()
+  }
+
+  /// Recolor popover labels, strips, and overlay after macmon’s `c` cycle.
+  func applyTheme() {
+    overlay.applyTheme()
+    statusStrip.applyTheme()
+    popover.contentViewController?.view.needsDisplay = true
   }
 
   private func refreshStatusTitle() {
@@ -93,7 +104,9 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
       button.title = text
     }
 
-    var tip = lastTempC > 1 ? "\(AppSettings.formatTemp(lastTempC)) · PMU TP package" : "Temperature"
+    var tip = lastTempC > 1
+      ? "\(AppSettings.formatTemp(lastTempC)) · \(lastTempSource.isEmpty ? "PMU TP package" : lastTempSource)"
+      : "Temperature"
     tip += lastMode == .auto ? "\nMode: Auto (thermal curve)" : "\nMode: Manual"
     if !lastFans.isEmpty {
       tip += "\n" + lastFans.enumerated().map { i, f in
@@ -146,7 +159,7 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
     let menu = NSMenu()
     menu.addItem(withTitle: "Show Dashboard", action: #selector(showDashboard), keyEquivalent: "")
     menu.addItem(.separator())
-    menu.addItem(withTitle: "Quit MacmonDash", action: #selector(quitApp), keyEquivalent: "")
+    menu.addItem(withTitle: "Quit Pekafan", action: #selector(quitApp), keyEquivalent: "")
     for item in menu.items { item.target = self }
     let loc = NSPoint(x: button.bounds.minX, y: button.bounds.minY - 2)
     menu.popUp(positioning: nil, at: loc, in: button)
@@ -161,26 +174,23 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
   }
 }
 
-/// Two-line live readout under the fan sliders in the menu-bar popover.
+/// Single-line live readout under the fan sliders in the menu-bar popover.
 final class FanStatusStripView: NSView {
   private let line1 = NSTextField(labelWithString: "—")
-  private let line2 = NSTextField(labelWithString: "—")
 
   override init(frame: NSRect) {
     super.init(frame: frame)
     wantsLayer = true
     layer?.backgroundColor = tuiBackground.cgColor
-    for lab in [line1, line2] {
-      lab.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
-      lab.textColor = tuiGreen
-      lab.backgroundColor = .clear
-      lab.isBezeled = false
-      lab.isEditable = false
-      lab.isSelectable = false
-      lab.alignment = .center
-      lab.lineBreakMode = .byClipping
-      addSubview(lab)
-    }
+    line1.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+    line1.textColor = tuiGreen
+    line1.backgroundColor = .clear
+    line1.isBezeled = false
+    line1.isEditable = false
+    line1.isSelectable = false
+    line1.alignment = .center
+    line1.lineBreakMode = .byClipping
+    addSubview(line1)
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -188,8 +198,7 @@ final class FanStatusStripView: NSView {
   override func layout() {
     super.layout()
     let h = bounds.height
-    line1.frame = NSRect(x: 2, y: h / 2, width: bounds.width - 4, height: h / 2 - 2)
-    line2.frame = NSRect(x: 2, y: 2, width: bounds.width - 4, height: h / 2 - 2)
+    line1.frame = NSRect(x: 2, y: 2, width: bounds.width - 4, height: max(h - 4, 0))
   }
 
   func update(
@@ -205,14 +214,13 @@ final class FanStatusStripView: NSView {
       if let m0 = manual0 { return "tgt \(Int((m0 * 100).rounded()))%" }
       return "tgt sys"
     }()
-    line1.stringValue = "\(temp)  \(modeStr)  \(tgt)"
-    let fanParts: [String] = fans.enumerated().map { i, f in
-      let livePct = f.maxRpm > 0 ? Int((Double(f.rpm) / Double(f.maxRpm) * 100).rounded()) : 0
-      return "F\(i + 1) \(f.rpm) \(livePct)%"
-    }
-    line2.stringValue = fanParts.isEmpty ? "no fans" : fanParts.joined(separator: "   ")
+    let fansNote = fans.isEmpty ? "  no fans" : ""
+    line1.stringValue = "\(temp)  \(modeStr)  \(tgt)\(fansNote)"
+    applyTheme()
+  }
+
+  func applyTheme() {
     line1.textColor = tuiGreen
-    line2.textColor = tuiGreen
     needsDisplay = true
   }
 

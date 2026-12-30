@@ -22,6 +22,20 @@ enum OverlayTheme {
   private(set) static var index = 0
   static var accent: NSColor { accents[index] }
 
+  /// Black or white, whichever has stronger contrast on the filled accent.
+  static var titleOnAccent: NSColor {
+    let c = accent.usingColorSpace(.sRGB) ?? accent
+    func lin(_ v: CGFloat) -> Double {
+      let x = Double(v)
+      return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+    }
+    let L = 0.2126 * lin(c.redComponent) + 0.7152 * lin(c.greenComponent)
+      + 0.0722 * lin(c.blueComponent)
+    let vsBlack = (L + 0.05) / 0.05
+    let vsWhite = 1.05 / (L + 0.05)
+    return vsBlack >= vsWhite ? .black : .white
+  }
+
   /// Read macmon’s saved color (and optionally interval) so overlays match the TUI.
   @discardableResult
   static func syncFromMacmonConfig() -> (colorChanged: Bool, interval: Int?) {
@@ -277,7 +291,65 @@ final class MetricPanelView: NSView {
     let unit = AppSettings.tempUnit == .fahrenheit ? "°F" : "°C"
     title = String(format: " Temp %.1f%@ (%.1f, %.1f) ", cur, unit, a, mx)
     // Floor keeps the graph from sitting full-height at idle (90°C / 194°F).
-    push(cur, scaleMax: max(mx, AppSettings.tempGraphFloor))
+    // History stays in °C so a unit switch can rescale old samples with the new unit.
+    push(current, scaleMax: max(mx, AppSettings.tempGraphFloor), celsiusHistory: true)
+  }
+
+  /// Load sparkline (0…1) with a macmon-style "NAME pct% @ freq MHz" title.
+  /// Same sample clock as Temp/Power so the top graphs stay in step with them.
+  func updateLoad(name: String, fraction: Double, freqMhz: Int) {
+    let pct = Int((min(max(fraction, 0), 1) * 100).rounded())
+    title = " \(name) \(pct)% @ \(freqMhz) MHz "
+    titleRight = ""
+    push(fraction, scaleMax: 1)
+  }
+
+  private var showSwapTitle = true
+  /// Blank cells in front of SWAP so SHOW/HIDE is not painted on the RAM total.
+  private var tailBlank = 0
+  private var memUsed = 0.0
+  private var memTotal = 0.0
+  private var memSwapUsed = 0.0
+  private var memSwapTotal = 0.0
+  private var hasMemory = false
+
+  /// `blankCells` is the SHOW button's slot. SWAP is omitted when the row is too narrow.
+  func setTitleTail(blankCells: Int, swap: Bool) {
+    let blank = max(blankCells, 0)
+    guard tailBlank != blank || showSwapTitle != swap else { return }
+    tailBlank = blank
+    showSwapTitle = swap
+    guard hasMemory else { return }
+    applyMemoryTitles()
+  }
+
+  /// RAM fill (0…1 of physical) from the same sample as the other graphs.
+  /// Right title is exactly 20 cells so the SHOW button stays left of SWAP.
+  func updateMemory(usedBytes: Double, totalBytes: Double, swapUsed: Double, swapTotal: Double) {
+    memUsed = usedBytes
+    memTotal = totalBytes
+    memSwapUsed = swapUsed
+    memSwapTotal = swapTotal
+    hasMemory = true
+    applyMemoryTitles()
+    push(totalBytes > 0 ? usedBytes / totalBytes : 0, scaleMax: 1)
+  }
+
+  private func applyMemoryTitles() {
+    let gb = 1_073_741_824.0
+    let pct = memTotal > 0 ? memUsed / memTotal * 100 : 0
+    title = String(format: " RAM %.2f / %.1f GB (%.1f%%) ", memUsed / gb, memTotal / gb, pct)
+    var tail = String(repeating: " ", count: tailBlank)
+    if showSwapTitle {
+      var swap = String(format: " SWAP %.2f / %.1f GB ", memSwapUsed / gb, memSwapTotal / gb)
+      if swap.count < 20 {
+        swap += String(repeating: " ", count: 20 - swap.count)
+      } else if swap.count > 20 {
+        swap = String(swap.prefix(20))
+      }
+      tail += swap
+    }
+    titleRight = tail
   }
 
   func updatePower(watts: Double, avg: Double, maxW: Double, batteryC: Double = 0) {
@@ -290,18 +362,32 @@ final class MetricPanelView: NSView {
     push(watts, scaleMax: max(maxW, watts, 0.5))
   }
 
+  /// Samples currently drawn. Every dashboard graph must share this count.
+  var sampleCount: Int { history.count }
+
   func resetHistory() {
     history.removeAll(keepingCapacity: true)
     rawHistory.removeAll(keepingCapacity: true)
     needsDisplay = true
   }
 
-  private func push(_ value: Double, scaleMax: Double) {
+  /// Paint existing sparkline history, e.g. after the dashboard reopens.
+  func redraw() {
+    needsDisplay = true
+  }
+
+  private func push(_ value: Double, scaleMax: Double, celsiusHistory: Bool = false) {
     rawHistory.insert(value, at: 0)
     if rawHistory.count > maxPoints { rawHistory.removeLast(rawHistory.count - maxPoints) }
     let denom = max(scaleMax, 0.001)
-    history = rawHistory.map { min(max($0 / denom, 0), 1) }
-    needsDisplay = true
+    history = rawHistory.map { sample in
+      let shown = celsiusHistory ? AppSettings.displayValue(fromCelsius: sample) : sample
+      return min(max(shown / denom, 0), 1)
+    }
+    // Keep sampling in the background without invalidating hidden views.
+    if window?.isVisible == true {
+      needsDisplay = true
+    }
   }
 
   override func draw(_ dirtyRect: NSRect) {
@@ -484,7 +570,10 @@ final class BottomSectionChrome {
     cpuTempPatch.needsDisplay = true
   }
 
-  /// Drop sparklines when the sample clock restarts so Temp/Power rebuild with the TUI.
+  /// Temp and Power sample counts — must match the top graphs.
+  var sparklineCounts: [Int] { [tempPanel.sampleCount, powerPanel.sampleCount] }
+
+  /// Drop sparklines when the sample clock restarts so every graph starts together.
   func resetHistory() {
     tempPanel.resetHistory()
     powerPanel.resetHistory()
@@ -502,17 +591,24 @@ final class BottomSectionChrome {
       lastTempC = probed
       lastCornerC = m.packageS > 1 ? m.packageS : probed
     }
+    // Always push one temp point on this tick. Skipping until the probe wakes
+    // left Temp one sample behind Power, and the watchdog then wiped every graph.
     let temp = lastTempC
     if temp > 1 {
       tempSamples += 1
       tempAvg += (temp - tempAvg) / Double(tempSamples)
       tempMax = max(tempMax, temp)
-      tempPanel.updateTemperature(current: temp, avg: tempAvg, maxT: tempMax)
       let corner = lastCornerC > 1 ? lastCornerC : temp
       let label = " \(AppSettings.formatTemp(corner)) "
       let pad = String(repeating: " ", count: max(0, cpuTempWidth - label.count))
       cpuTempPatch.text = pad + label
     }
+    let shown = temp > 1 ? temp : tempMax
+    tempPanel.updateTemperature(
+      current: shown,
+      avg: tempSamples > 0 ? tempAvg : shown,
+      maxT: max(tempMax, shown, 1)
+    )
 
     // Fan cell left title: real CPU package watts (pipe), not macmon's stuck 0.00W.
     let cpuW = m.cpuPower

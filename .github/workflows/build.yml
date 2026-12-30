@@ -35,12 +35,12 @@ jobs:
 
       - name: Verify bundle
         run: |
-          codesign --verify --deep --strict dist/MacmonDash.app
-          plutil -lint dist/MacmonDash.app/Contents/Info.plist
-          dist/MacmonDash.app/Contents/Resources/macmon --version
-          dist/MacmonDash.app/Contents/Resources/macmon10 --version
+          codesign --verify --deep --strict dist/Pekafan.app
+          plutil -lint dist/Pekafan.app/Contents/Info.plist
+          dist/Pekafan.app/Contents/Resources/macmon --version
+          dist/Pekafan.app/Contents/Resources/macmon10 --version
           # Helper protocol smoke test (unprivileged daemon on a temp socket)
-          MACMONDASH_FAN_SOCKET=/tmp/mmd.sock dist/MacmonDash.app/Contents/MacOS/MacmonDash --fan-daemon &
+          PEKAFAN_FAN_SOCKET=/tmp/mmd.sock dist/Pekafan.app/Contents/MacOS/Pekafan --fan-daemon &
           sleep 1
           python3 - <<'PY'
           import socket
@@ -51,7 +51,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MacmonDash
+          name: Pekafan
           path: |
             dist/*.zip
             dist/*.dmg

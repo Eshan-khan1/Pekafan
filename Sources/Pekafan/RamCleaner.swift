@@ -260,7 +260,18 @@ final class RamToggleButton: NSView {
 }
 
 /// Covers the RAM graph cells with a top-apps memory list.
+/// Drag or click to select; ⌘C copies the selection.
 final class RamAppsListView: NSView {
+  private struct Caret: Equatable {
+    var row: Int
+    var col: Int
+  }
+
+  private struct Line {
+    var text: String
+    var baseline: CGFloat
+  }
+
   var entries: [RamMemory.AppEntry] = [] {
     didSet { needsDisplay = true }
   }
@@ -268,6 +279,12 @@ final class RamAppsListView: NSView {
   var baselineOffset: CGFloat = 3
   var cellH: CGFloat = 16
   var cellW: CGFloat = 7
+
+  private var anchor = Caret(row: 0, col: 0)
+  private var head = Caret(row: 0, col: 0)
+  private var downCaret = Caret(row: 0, col: 0)
+  private var hasSelection = false
+  private var dragMoved = false
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -282,7 +299,97 @@ final class RamAppsListView: NSView {
 
   required init?(coder: NSCoder) { fatalError() }
 
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    // `point` is in the superview. bounds is local, so compare against frame.
+    guard !isHidden, let superview, frame.contains(point) else { return nil }
+    return bounds.contains(convert(point, from: superview)) ? self : nil
+  }
+
+  override func resetCursorRects() {
+    addCursorRect(bounds, cursor: .iBeam)
+  }
+
+  func clearSelection() {
+    guard hasSelection else { return }
+    hasSelection = false
+    needsDisplay = true
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    let lines = layoutLines()
+    let caret = caret(at: convert(event.locationInWindow, from: nil))
+    downCaret = caret
+    if lines.indices.contains(caret.row) {
+      anchor = Caret(row: caret.row, col: 0)
+      head = Caret(row: caret.row, col: lines[caret.row].text.count)
+    } else {
+      anchor = caret
+      head = caret
+    }
+    dragMoved = false
+    hasSelection = true
+    needsDisplay = true
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    dragMoved = true
+    anchor = downCaret
+    head = caret(at: convert(event.locationInWindow, from: nil))
+    needsDisplay = true
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let lines = layoutLines()
+    guard lines.indices.contains(anchor.row) else { return }
+    if event.clickCount >= 2 {
+      selectWord(in: lines, row: anchor.row, col: anchor.col)
+    } else if !dragMoved {
+      anchor = Caret(row: anchor.row, col: 0)
+      head = Caret(row: anchor.row, col: lines[anchor.row].text.count)
+    }
+    hasSelection = true
+    needsDisplay = true
+  }
+
+  override func rightMouseDown(with event: NSEvent) {
+    let lines = layoutLines()
+    let caret = caret(at: convert(event.locationInWindow, from: nil))
+    if !selectionContains(caret) {
+      if lines.indices.contains(caret.row) {
+        anchor = Caret(row: caret.row, col: 0)
+        head = Caret(row: caret.row, col: lines[caret.row].text.count)
+        hasSelection = true
+        needsDisplay = true
+      }
+    }
+    let menu = NSMenu()
+    menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+    NSMenu.popUpContextMenu(menu, with: event, for: self)
+  }
+
+  /// Puts the selection on the pasteboard. False when nothing is selected.
+  @discardableResult
+  func copySelectionIfAny() -> Bool {
+    let text = selectedText()
+    guard !text.isEmpty else { return false }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(text, forType: .string)
+    return true
+  }
+
+  @objc func copy(_ sender: Any?) {
+    _ = copySelectionIfAny()
+  }
+
+  func selectAllRows() {
+    let lines = layoutLines()
+    guard let last = lines.indices.last else { return }
+    anchor = Caret(row: 0, col: 0)
+    head = Caret(row: last, col: lines[last].text.count)
+    hasSelection = true
+    needsDisplay = true
+  }
 
   override func draw(_ dirtyRect: NSRect) {
     layer?.backgroundColor = tuiBackground.cgColor
@@ -290,50 +397,143 @@ final class RamAppsListView: NSView {
     bounds.fill()
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
+    let lines = layoutLines()
+    guard !lines.isEmpty else { return }
     let h = max(cellH, 1)
     let w = max(cellW, 1)
-    // Opaque fill covers the frame; leave two text-rows of bottom clearance so
-    // the last name never sits on macmon’s bottom border line, and two cols on
-    // the right so % never touches the GPU split.
+    let originX = bounds.minX + w
+
+    ctx.saveGState()
+    ctx.clip(to: bounds)
+    ctx.textMatrix = .identity
+    let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: tuiGreen]
+    for (i, line) in lines.enumerated() {
+      let y = bounds.maxY - CGFloat(i + 1) * h
+      if let span = selectedColumns(row: i, count: line.text.count) {
+        tuiGreen.setFill()
+        NSRect(
+          x: originX + CGFloat(span.lowerBound) * w,
+          y: y,
+          width: CGFloat(span.count) * w,
+          height: h
+        ).fill()
+      }
+      let attr = NSMutableAttributedString(string: line.text, attributes: base)
+      if let span = selectedColumns(row: i, count: line.text.count), !span.isEmpty {
+        attr.addAttribute(
+          .foregroundColor,
+          value: tuiBackground,
+          range: NSRange(location: span.lowerBound, length: span.count)
+        )
+      }
+      let ct = CTLineCreateWithAttributedString(attr)
+      ctx.textPosition = CGPoint(x: originX, y: line.baseline)
+      CTLineDraw(ct, ctx)
+    }
+    ctx.restoreGState()
+  }
+
+  /// Same strings the view draws, so a click lands on the glyph under the pointer.
+  private func layoutLines() -> [Line] {
+    let h = max(cellH, 1)
+    let w = max(cellW, 1)
     let rows = max(Int(floor(bounds.height / h)) - 2, 0)
     let cols = max(Int(floor(bounds.width / w)) - 2, 0)
     let count = min(entries.count, rows, 15)
-    guard count > 0, cols > 10 else { return }
+    guard count > 0, cols > 10 else { return [] }
 
-    // Columns: name | size(8) | pct(5) with single-space gaps.
     let sizeW = 8
     let pctW = 5
     let nameW = max(cols - sizeW - pctW - 2, 4)
-    let originX = bounds.minX + w  // one-cell left inset from the box border
-
-    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: tuiGreen]
     let maxTextW = CGFloat(cols) * w
+    let measure: [NSAttributedString.Key: Any] = [.font: font]
 
-    ctx.saveGState()
-    ctx.clip(to: bounds.insetBy(dx: 0, dy: 0))
-    ctx.textMatrix = .identity
+    var lines: [Line] = []
     for i in 0..<count {
       let e = entries[i]
-      let name = fit(e.name, width: nameW)
       let size = fit(RamMemory.formatBytes(e.bytes), width: sizeW, right: true)
       let pct = fit(String(format: "%4.1f%%", e.percent), width: pctW, right: true)
-      var lineText = "\(name) \(size) \(pct)"
-      var line = CTLineCreateWithAttributedString(NSAttributedString(string: lineText, attributes: attrs))
-      // Hard-cap pixel width so glyphs cannot paint into the GPU panel.
-      var textW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
       var shrink = nameW
+      var lineText = "\(fit(e.name, width: shrink)) \(size) \(pct)"
+      var textW = width(of: lineText, attrs: measure)
       while textW > maxTextW, shrink > 4 {
         shrink -= 1
         lineText = "\(fit(e.name, width: shrink)) \(size) \(pct)"
-        line = CTLineCreateWithAttributedString(NSAttributedString(string: lineText, attributes: attrs))
-        textW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        textW = width(of: lineText, attrs: measure)
       }
-      let y = bounds.maxY - CGFloat(i + 1) * h + baselineOffset
-      guard y >= h * 0.25, y < bounds.maxY else { continue }
-      ctx.textPosition = CGPoint(x: originX, y: y)
-      CTLineDraw(line, ctx)
+      let baseline = bounds.maxY - CGFloat(i + 1) * h + baselineOffset
+      guard baseline >= h * 0.25, baseline < bounds.maxY else { continue }
+      lines.append(Line(text: lineText, baseline: baseline))
     }
-    ctx.restoreGState()
+    return lines
+  }
+
+  private func width(of text: String, attrs: [NSAttributedString.Key: Any]) -> CGFloat {
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+    return CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+  }
+
+  private func caret(at point: NSPoint) -> Caret {
+    let lines = layoutLines()
+    guard !lines.isEmpty else { return Caret(row: 0, col: 0) }
+    let h = max(cellH, 1)
+    let w = max(cellW, 1)
+    let originX = bounds.minX + w
+    let row = min(max(Int(floor((bounds.maxY - point.y) / h)), 0), lines.count - 1)
+    let col = min(max(Int(((point.x - originX) / w).rounded()), 0), lines[row].text.count)
+    return Caret(row: row, col: col)
+  }
+
+  private func orderedEnds() -> (Caret, Caret) {
+    if anchor.row < head.row || (anchor.row == head.row && anchor.col <= head.col) {
+      return (anchor, head)
+    }
+    return (head, anchor)
+  }
+
+  private func selectedColumns(row: Int, count: Int) -> Range<Int>? {
+    guard hasSelection, count > 0 else { return nil }
+    let (start, end) = orderedEnds()
+    guard row >= start.row, row <= end.row else { return nil }
+    let lo = row == start.row ? min(start.col, count) : 0
+    let hi = row == end.row ? min(end.col, count) : count
+    guard lo < hi else { return nil }
+    return lo..<hi
+  }
+
+  private func selectionContains(_ caret: Caret) -> Bool {
+    selectedColumns(row: caret.row, count: Int.max) != nil
+      && caret.col >= (selectedColumns(row: caret.row, count: Int.max)?.lowerBound ?? 0)
+      && caret.col < (selectedColumns(row: caret.row, count: Int.max)?.upperBound ?? 0)
+  }
+
+  private func selectWord(in lines: [Line], row: Int, col: Int) {
+    let text = lines[row].text
+    guard !text.isEmpty else { return }
+    let chars = Array(text)
+    var i = min(max(col, 0), chars.count - 1)
+    if chars[i] == " ", i > 0 { i -= 1 }
+    var lo = i
+    var hi = i + 1
+    while lo > 0, chars[lo - 1] != " " { lo -= 1 }
+    while hi < chars.count, chars[hi] != " " { hi += 1 }
+    anchor = Caret(row: row, col: lo)
+    head = Caret(row: row, col: hi)
+  }
+
+  private func selectedText() -> String {
+    let lines = layoutLines()
+    guard hasSelection, !lines.isEmpty else { return "" }
+    let (start, end) = orderedEnds()
+    var rows: [String] = []
+    for row in start.row...end.row where lines.indices.contains(row) {
+      guard let span = selectedColumns(row: row, count: lines[row].text.count) else { continue }
+      let s = lines[row].text
+      let a = s.index(s.startIndex, offsetBy: span.lowerBound)
+      let b = s.index(s.startIndex, offsetBy: span.upperBound)
+      rows.append(String(s[a..<b]).trimmingCharacters(in: .whitespaces))
+    }
+    return rows.filter { !$0.isEmpty }.joined(separator: "\n")
   }
 
   private func fit(_ s: String, width: Int, right: Bool = false) -> String {

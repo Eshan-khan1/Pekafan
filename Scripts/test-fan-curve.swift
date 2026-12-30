@@ -1,11 +1,11 @@
 #!/usr/bin/env swift
 /// Standalone fake-temp test for FanCurve (no XCTest / Xcode required).
 /// Run: swift Scripts/test-fan-curve.swift
-/// (Compiles MacmonDashCore inline via relative source include.)
+/// (Compiles PekafanCore inline via relative source include.)
 
 import Foundation
 
-// --- mirrored from Sources/MacmonDashCore/FanCurve.swift ---
+// --- mirrored from Sources/PekafanCore/FanCurve.swift ---
 enum FanCommand: Equatable {
   case systemAuto
   case manual(level: Double)

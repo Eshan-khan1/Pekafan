@@ -23,8 +23,11 @@ enum ThermalAlerts {
     lastHard = Date()
     post(
       id: hardKey,
-      title: "MacmonDash — fans at 100%",
-      body: String(format: "Package temperature reached %.0f°F (hard limit). Fans held at full speed.", tempF)
+      title: "Pekafan — fans at 100%",
+      body: String(
+        format: "Package temperature reached %@ (hard limit). Fans held at full speed.",
+        AppSettings.formatTemp((tempF - 32) * 5 / 9, decimals: 0)
+      )
     )
   }
 
@@ -35,10 +38,10 @@ enum ThermalAlerts {
     let app = topCPUProcessName() ?? "an unknown process"
     post(
       id: risingKey,
-      title: "MacmonDash — temperature still rising",
+      title: "Pekafan — temperature still rising",
       body: String(
-        format: "Temps are climbing with fans at 100%% (now %.0f°F). Highest CPU use: %@.",
-        tempF, app
+        format: "Temps are climbing with fans at 100%% (now %@). Highest CPU use: %@.",
+        AppSettings.formatTemp((tempF - 32) * 5 / 9, decimals: 0), app
       )
     )
   }

@@ -17,6 +17,8 @@ struct ClusterCorrection: Equatable {
   /// Text drawn over that token (and the rest of the title when the length changes).
   var headerText: String?
   var headerWidth: Int = 0
+  /// Full top-border title, corrected cluster token included. Drawn by the header bar.
+  var chipLine: String?
 
   static let none = ClusterCorrection()
 
@@ -54,6 +56,9 @@ enum ClusterLabels {
 
     let oldToken = "\(old.e)\(oldNames.e)+\(old.p)\(oldNames.p)"
     let newToken = "\(new.e)\(newNames.e)+\(new.p)\(newNames.p)"
+    let gpu = gpuCores(json)
+    let mem = memoryGB(hw)
+    fix.chipLine = " \(chip) (\(newToken)+\(gpu)GPU \(mem)GB) "
     if oldToken != newToken {
       // Title text is " {chip} ({token}+{gpu}GPU {mem}GB) " starting at column 1.
       fix.headerCol = 1 + 1 + chip.count + 2
@@ -62,8 +67,6 @@ enum ClusterLabels {
         fix.headerWidth = newToken.count
       } else {
         // Keep "+16GPU 32GB)" intact when the token grows or shrinks.
-        let gpu = gpuCores(json)
-        let mem = memoryGB(hw)
         let tail = "+\(gpu)GPU \(mem)GB)"
         let oldSuffix = oldToken + tail
         let newSuffix = newToken + tail
@@ -129,6 +132,54 @@ enum ClusterLabels {
     p.waitUntilExit()
     let data = out.fileHandleForReading.readDataToEndOfFile()
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+  }
+}
+
+/// Opaque top row. Hides macmon's version string and border glyphs, redraws the chip line.
+final class HeaderBarView: NSView {
+  var title = "" { didSet { needsDisplay = true } }
+  var font: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
+  var baselineOffset: CGFloat = 3
+  var cellW: CGFloat = 8
+  /// Cells kept clear on the right for the Settings button.
+  var rightInsetCells = 14
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = false
+    autoresizingMask = []
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  override func draw(_ dirtyRect: NSRect) {
+    tuiBackground.setFill()
+    bounds.fill()
+    guard bounds.width > 2, bounds.height > 2 else { return }
+    tuiGreen.setStroke()
+    let rule = NSBezierPath()
+    let midY = bounds.midY
+    rule.move(to: NSPoint(x: 0, y: midY))
+    rule.line(to: NSPoint(x: bounds.width, y: midY))
+    rule.lineWidth = 1
+    rule.stroke()
+
+    guard !title.isEmpty, cellW > 1, let ctx = NSGraphicsContext.current?.cgContext else { return }
+    let inset = CGFloat(rightInsetCells) * cellW
+    let room = max(Int((bounds.width - cellW - inset) / cellW), 0)
+    guard room > 0 else { return }
+    let shown = title.count > room ? String(title.prefix(room)) : title
+    let textW = CGFloat(shown.count) * cellW
+    let textRect = NSRect(x: cellW, y: 0, width: textW, height: bounds.height)
+    tuiBackground.setFill()
+    textRect.fill()
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: tuiGreen]
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: shown, attributes: attrs))
+    ctx.saveGState()
+    ctx.textMatrix = .identity
+    ctx.textPosition = CGPoint(x: textRect.minX, y: baselineOffset)
+    CTLineDraw(line, ctx)
+    ctx.restoreGState()
   }
 }
 

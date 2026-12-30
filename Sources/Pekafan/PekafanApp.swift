@@ -1,7 +1,7 @@
 import AppKit
 
 @main
-enum MacmonDashMain {
+enum PekafanMain {
   static func main() {
     let args = CommandLine.arguments
 

@@ -1,7 +1,7 @@
 import Foundation
 import os.log
 
-private let log = Logger(subsystem: "com.local.macmondash", category: "Metrics")
+private let log = Logger(subsystem: "com.local.pekafan", category: "Metrics")
 
 struct FanReading: Equatable {
   var name: String
@@ -19,6 +19,10 @@ struct LiveMetrics: Equatable {
   var packageG: Double = 0
   /// Battery pack temperature (°C) from gas-gauge sensors.
   var batteryTemp: Double = 0
+  /// Display-only die-sensor average when package `PMU TP*s/g` are absent.
+  var dieFallbackTemp: Double = 0
+  /// Display-only average of other real non-calibration IOHID sensors.
+  var otherFallbackTemp: Double = 0
   var cpuPower: Double = 0
   var gpuPower: Double = 0
   var anePower: Double = 0
@@ -26,13 +30,45 @@ struct LiveMetrics: Equatable {
   var sysPower: Double = 0
   /// 0…1 from macmon10 `cpu_usage_pct` (already a fraction).
   var cpuUsage: Double = 0
+  /// Efficiency-cluster load (0…1) and frequency.
+  var eUsage: Double = 0
+  var eFreqMhz: Int = 0
+  /// Performance-cluster load (0…1) and frequency.
+  var pUsage: Double = 0
+  var pFreqMhz: Int = 0
   /// 0…1 from macmon10 `gpu_scaled_ratio` (or `gpu_usage[1]`).
   var gpuUsage: Double = 0
+  var gpuFreqMhz: Int = 0
+  /// Bytes from the same macmon10 sample as CPU/GPU/power (`memory` object).
+  var ramUsed: Double = 0
+  var ramTotal: Double = 0
+  var swapUsed: Double = 0
+  var swapTotal: Double = 0
 
-  /// Hotter package probe — what the Temp panel and menu bar show.
+  /// Hotter package probe — fan control and the Temp panel. Fallbacks stay out of this.
   var displayTemp: Double {
     let hot = max(packageS, packageG)
     return hot > 1 ? hot : max(cpuTemp, gpuTemp)
+  }
+
+  /// Menu-bar cascade: package/macmon first, then real-sensor display fallbacks.
+  var menuBarTemp: Double {
+    if displayTemp > 1 { return displayTemp }
+    if dieFallbackTemp > 1 { return dieFallbackTemp }
+    if otherFallbackTemp > 1 { return otherFallbackTemp }
+    if batteryTemp > 1 { return batteryTemp }
+    return 0
+  }
+
+  /// Tooltip label for `menuBarTemp`. Empty when no real reading is available.
+  var menuBarTempSource: String {
+    if displayTemp > 1 {
+      return max(packageS, packageG) > 1 ? "PMU TP package" : "CPU/GPU avg"
+    }
+    if dieFallbackTemp > 1 { return "Die sensor" }
+    if otherFallbackTemp > 1 { return "System sensor" }
+    if batteryTemp > 1 { return "Battery sensor" }
+    return ""
   }
 }
 
@@ -69,20 +105,34 @@ final class MetricsPipe {
   private var buffer = Data()
   private let lock = NSLock()
   /// Serial enrichment so each UI tick is one complete snapshot (no out-of-order temps).
-  private let enrichQueue = DispatchQueue(label: "com.local.macmondash.metrics", qos: .utility)
+  private let enrichQueue = DispatchQueue(label: "com.local.pekafan.metrics", qos: .utility)
   private var tick = 0
+  private var generation = 0
   private var path: String?
   private var intervalMs = MetricsCadence.foregroundMs
   var onUpdate: ((LiveMetrics) -> Void)?
+  /// Fires on the main thread when the pipe dies on its own (not a restart we asked for).
+  var onUnexpectedExit: (() -> Void)?
+
+  var currentIntervalMs: Int { intervalMs }
+  var isRunning: Bool { process?.isRunning == true }
 
   func start(macmon10Path: String, intervalMs: Int = MetricsCadence.intervalMs) {
     path = macmon10Path
     // macmon’s floor is 250 ms; keep the pipe on the same ladder.
     self.intervalMs = max(intervalMs, 250)
     MetricsCadence.intervalMs = self.intervalMs
+    generation &+= 1
+    let generation = self.generation
     stopProcessOnly()
     let out = Pipe()
     let proc = Process()
+    proc.terminationHandler = { [weak self] _ in
+      DispatchQueue.main.async {
+        guard let self, self.generation == generation else { return }
+        self.onUnexpectedExit?()
+      }
+    }
     proc.executableURL = URL(fileURLWithPath: macmon10Path)
     proc.arguments = ["pipe", "-i", "\(self.intervalMs)"]
     proc.qualityOfService = .utility
@@ -159,6 +209,8 @@ final class MetricsPipe {
       m.packageS = pkg.tps
       m.packageG = pkg.tpg
       m.batteryTemp = pkg.battery
+      m.dieFallbackTemp = pkg.dieFallback
+      m.otherFallbackTemp = pkg.otherFallback
 
       self.lock.lock()
       let stillLatest = self.tick == myTick
@@ -193,12 +245,38 @@ final class MetricsPipe {
     m.sysPower = dbl(obj["sys_power"])
     // macmon10 reports these as 0…1 fractions (not 0…100).
     m.cpuUsage = min(max(dbl(obj["cpu_usage_pct"]), 0), 1)
-    if obj["gpu_scaled_ratio"] != nil {
-      m.gpuUsage = min(max(dbl(obj["gpu_scaled_ratio"]), 0), 1)
-    } else if let arr = obj["gpu_usage"] as? [Any], arr.count >= 2 {
-      m.gpuUsage = min(max(dbl(arr[1]), 0), 1)
+    let e = Self.tier(obj, freqKey: "ecpu_freq_mhz", ratioKey: "ecpu_scaled_ratio", pairKey: "ecpu_usage")
+    let p = Self.tier(obj, freqKey: "pcpu_freq_mhz", ratioKey: "pcpu_scaled_ratio", pairKey: "pcpu_usage")
+    let g = Self.tier(obj, freqKey: "gpu_freq_mhz", ratioKey: "gpu_scaled_ratio", pairKey: "gpu_usage")
+    m.eFreqMhz = e.freq
+    m.eUsage = e.ratio
+    m.pFreqMhz = p.freq
+    m.pUsage = p.ratio
+    m.gpuFreqMhz = g.freq
+    m.gpuUsage = g.ratio
+    if let mem = obj["memory"] as? [String: Any] {
+      m.ramUsed = dbl(mem["ram_usage"])
+      m.ramTotal = dbl(mem["ram_total"])
+      m.swapUsed = dbl(mem["swap_usage"])
+      m.swapTotal = dbl(mem["swap_total"])
     }
     return m
+  }
+
+  /// macmon10 publishes each tier as both flat fields and a `[freq, ratio]` pair.
+  private static func tier(
+    _ obj: [String: Any],
+    freqKey: String,
+    ratioKey: String,
+    pairKey: String
+  ) -> (freq: Int, ratio: Double) {
+    var freq = num(obj[freqKey])
+    var ratio = dbl(obj[ratioKey])
+    if let arr = obj[pairKey] as? [Any], arr.count >= 2 {
+      if freq == 0 { freq = num(arr[0]) }
+      if ratio == 0 { ratio = dbl(arr[1]) }
+    }
+    return (freq, min(max(ratio, 0), 1))
   }
 
   private static func num(_ any: Any?) -> Int {

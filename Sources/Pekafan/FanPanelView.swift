@@ -299,7 +299,7 @@ final class FanColumnView: NSView {
     let statsH: CGFloat = 11
     let gap: CGFloat = 1
     // Prefer a larger icon — take nearly all leftover space.
-    let iconSide = min(w - 1, h - titleH - statsH - gap * 2)
+    let iconSide = max(min(w - 1, h - titleH - statsH - gap * 2), 0)
     title.frame = NSRect(x: 0, y: h - titleH, width: w, height: titleH)
     icon.frame = NSRect(
       x: (w - iconSide) / 2,
@@ -310,11 +310,16 @@ final class FanColumnView: NSView {
     stats.frame = NSRect(x: 0, y: 0, width: w, height: statsH)
   }
 
+  /// Dashboard default: RPM plus live %. The menu-bar popover sets this false.
+  var showsPercent = true
+
   func configure(rpm: Int, maxRpm: Int, manualLevel: Double?) {
     let live = maxRpm > 0 ? min(max(Double(rpm) / Double(maxRpm), 0), 1) : 0
     let livePct = Int((live * 100).rounded())
-    // Always show live RPM + live %; append target % when commanded (manual/auto).
-    if let manualLevel {
+    if !showsPercent {
+      stats.stringValue = "\(rpm)rpm"
+    } else if let manualLevel {
+      // Always show live RPM + live %; append target % when commanded (manual/auto).
       let tgt = Int((manualLevel * 100).rounded())
       stats.stringValue = "\(rpm)rpm \(livePct)%→\(tgt)%"
     } else {
@@ -367,6 +372,14 @@ final class CPUFanOverlayView: NSView {
     }
   }
 
+  /// Dashboard default: RPM plus live %. The menu-bar popover sets this false.
+  var showsPercent = true {
+    didSet {
+      left.showsPercent = showsPercent
+      right.showsPercent = showsPercent
+    }
+  }
+
   override init(frame: NSRect) {
     super.init(frame: frame)
     wantsLayer = true
@@ -397,19 +410,20 @@ final class CPUFanOverlayView: NSView {
   override func layout() {
     super.layout()
     let b = bounds
-    let sliderW: CGFloat = 28
-    let gap: CGFloat = 6
-    let fanW = max((b.width - sliderW * 2 - gap * 5) / 2, 44)
-    let groupW = fanW * 2 + sliderW * 2 + gap * 3
+    let sliderW = min(28, max(12, b.width * 0.12))
+    let gap = min(6, max(2, b.width * 0.015))
+    let fanW = max((b.width - sliderW * 2 - gap * 5) / 2, 0)
+    let groupW = min(fanW * 2 + sliderW * 2 + gap * 3, b.width)
     let groupH = b.height - 4
     // Center the whole fan+slider group in the overlay.
     var x = (b.width - groupW) / 2
     let y: CGFloat = 2
     left.frame = NSRect(x: x, y: y, width: fanW, height: groupH)
     x += fanW + gap
-    slider0.frame = NSRect(x: x, y: y + 10, width: sliderW, height: max(groupH - 20, 28))
+    let sliderH = max(min(groupH - 20, groupH), 0)
+    slider0.frame = NSRect(x: x, y: y + 10, width: sliderW, height: sliderH)
     x += sliderW + gap
-    slider1.frame = NSRect(x: x, y: y + 10, width: sliderW, height: max(groupH - 20, 28))
+    slider1.frame = NSRect(x: x, y: y + 10, width: sliderW, height: sliderH)
     x += sliderW + gap
     right.frame = NSRect(x: x, y: y, width: fanW, height: groupH)
     left.layoutSubtreeIfNeeded()

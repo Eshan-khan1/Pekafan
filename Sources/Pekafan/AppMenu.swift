@@ -3,15 +3,16 @@ import AppKit
 /// Builds the standard macOS menu bar programmatically (no storyboard/nib).
 /// Without this, ⌘Q / ⌘W / ⌘H and the About panel do not exist.
 enum AppMenu {
-  static let repoURL = URL(string: "https://github.com/Eshan-khan1/MacmonDash")!
+  static let repoURL = URL(string: "https://github.com/Eshan-khan1/Pekafan")!
+  static let reportBugURL = URL(string: "https://eshan-khan1.github.io/Pekafan/report/")!
 
   static func install(target: AnyObject) {
     let main = NSMenu()
 
-    // MacmonDash
+    // Pekafan
     let appItem = NSMenuItem()
-    let app = NSMenu(title: "MacmonDash")
-    app.addItem(withTitle: "About MacmonDash", action: #selector(AppDelegate.showAbout(_:)), keyEquivalent: "")
+    let app = NSMenu(title: "Pekafan")
+    app.addItem(withTitle: "About Pekafan", action: #selector(AppDelegate.showAbout(_:)), keyEquivalent: "")
     app.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettings(_:)), keyEquivalent: ",")
     app.addItem(withTitle: "Check for Updates…", action: #selector(AppDelegate.checkForUpdates(_:)), keyEquivalent: "")
     app.addItem(.separator())
@@ -23,15 +24,27 @@ enum AppMenu {
     app.addItem(helperRemove)
     app.addItem(withTitle: "Fan Helper Status", action: #selector(AppDelegate.helperStatus(_:)), keyEquivalent: "")
     app.addItem(.separator())
-    app.addItem(withTitle: "Hide MacmonDash", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    app.addItem(withTitle: "Hide Pekafan", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     let hideOthers = app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
     hideOthers.keyEquivalentModifierMask = [.command, .option]
     app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
     app.addItem(.separator())
     // Parks to the menu-bar temp icon (real Quit is on the status-item menu).
-    app.addItem(withTitle: "Quit MacmonDash", action: #selector(AppDelegate.parkToMenuBar(_:)), keyEquivalent: "q")
+    app.addItem(withTitle: "Quit Pekafan", action: #selector(AppDelegate.parkToMenuBar(_:)), keyEquivalent: "q")
     appItem.submenu = app
     main.addItem(appItem)
+
+    // Edit — Copy reaches whichever view is first responder (RAM list or terminal).
+    let editItem = NSMenuItem()
+    let edit = NSMenu(title: "Edit")
+    let copy = NSMenuItem(title: "Copy", action: #selector(AppDelegate.copy(_:)), keyEquivalent: "c")
+    copy.target = target
+    edit.addItem(copy)
+    let selectAll = NSMenuItem(title: "Select All", action: #selector(AppDelegate.selectAll(_:)), keyEquivalent: "a")
+    selectAll.target = target
+    edit.addItem(selectAll)
+    editItem.submenu = edit
+    main.addItem(editItem)
 
     // Fans
     let fansItem = NSMenuItem()
@@ -57,7 +70,7 @@ enum AppMenu {
     let help = NSMenu(title: "Help")
     help.addItem(withTitle: "Check for Updates…", action: #selector(AppDelegate.checkForUpdates(_:)), keyEquivalent: "")
     help.addItem(.separator())
-    help.addItem(withTitle: "MacmonDash on GitHub", action: #selector(AppDelegate.openRepo(_:)), keyEquivalent: "")
+    help.addItem(withTitle: "Pekafan on GitHub", action: #selector(AppDelegate.openRepo(_:)), keyEquivalent: "")
     help.addItem(withTitle: "Report an Issue", action: #selector(AppDelegate.openIssues(_:)), keyEquivalent: "")
     helpItem.submenu = help
     main.addItem(helpItem)

@@ -1,9 +1,9 @@
 import AppKit
 import SwiftTerm
-import MacmonDashCore
+import PekafanCore
 import os.log
 
-private let log = Logger(subsystem: "com.local.macmondash", category: "App")
+private let log = Logger(subsystem: "com.local.pekafan", category: "App")
 
 /// Clear Dark’s 16 ANSI colors, so macmon’s green matches the overlays.
 private let tuiAnsiColors: [Color] = [
@@ -25,24 +25,23 @@ private let tuiAnsiColors: [Color] = [
   Color(red8: 229, green8: 239, blue8: 245),
 ]
 
-/// Allows free horizontal/vertical resize (no cell snapping).
+/// Free pixel resize. A 0×0 increment (the AppKit “unset” value) makes the
+/// window server ignore the corner, so drags fall through to the terminal.
 final class ResizableMacmonWindow: NSWindow {
-  override var resizeIncrements: NSSize {
-    get { NSSize(width: 1, height: 1) }
-    set {}
-  }
+  static let minFrame = NSSize(width: 640, height: 420)
 
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
     var r = super.constrainFrameRect(frameRect, to: screen)
-    // Never clamp width to a fixed value — only keep a small minimum.
-    if r.width < 500 { r.size.width = 500 }
-    if r.height < 320 { r.size.height = 320 }
+    if r.width < Self.minFrame.width { r.size.width = Self.minFrame.width }
+    if r.height < Self.minFrame.height { r.size.height = Self.minFrame.height }
     return r
   }
 }
 
 /// macmon TUI + small fan overlay in the CPU power box only.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalProcessTerminalViewDelegate {
+  /// Points left clear above the TUI so the top-row labels are not flush with the content edge.
+  private static let dashboardTopInset: CGFloat = 4
   private var window: ResizableMacmonWindow?
   private var terminal: LocalProcessTerminalView?
   private var fanOverlay: CPUFanOverlayView?
@@ -52,8 +51,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   private var metricsPipe = MetricsPipe()
   private let helperSetup = HelperSetup()
   private var pingTimer: Timer?
+  private var graphWatchTimer: Timer?
+  /// Last time every graph accepted the same sample. The watchdog uses this.
+  private var lastGraphTick: Date?
+  private var lastGraphHeal: Date = .distantPast
   private var sawFirstSample = false
   private var lastMetrics = LiveMetrics()
+  /// Last time the metrics pipe delivered a real menu-bar temperature.
+  private var lastPipeTempAt: Date = .distantPast
+  /// Rate-limit background pipe restarts while the dashboard is parked.
+  private var lastPipeRestartAt: Date = .distantPast
   private let ramButton = RamToggleButton(frame: .zero)
   private let ramAppsList = RamAppsListView(frame: .zero)
   private let helpLinePatch = GridTextPatch(frame: .zero)
@@ -61,9 +68,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   private var ramListRefreshing = false
   private let settingsButton = SettingsGearButton(frame: .zero)
   private var settingsPanel: SettingsPanelController?
+  /// E-CPU, P-CPU, and GPU graphs from the metrics pipe (same tick as Power/Temp).
+  private let eCpuPanel = MetricPanelView(kind: .temperature)
+  private let pCpuPanel = MetricPanelView(kind: .temperature)
+  private let gpuPanel = MetricPanelView(kind: .temperature)
+  private let ramPanel = MetricPanelView(kind: .temperature)
   private let cpuLeftTitle = GridTextPatch(frame: .zero)
   private let cpuRightTitle = GridTextPatch(frame: .zero)
   private let cpuHeaderPatch = GridTextPatch(frame: .zero)
+  private let headerBar = HeaderBarView(frame: .zero)
   private var clusterFix = ClusterCorrection.none
   /// User slider targets (0…1). When > 0.05, SMC manual mode is active.
   private var level0: Double = 0
@@ -85,20 +98,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   private var termCols = 0
   private var termRows = 0
   private var keyMonitor: Any?
+  private var mouseMonitor: Any?
   /// When false, Quit / ⌘Q parks to the menu bar instead of exiting.
   private var allowTerminate = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
-    UserDefaults.standard.removeObject(forKey: "NSWindow Frame MacmonDashMain")
+    UserDefaults.standard.removeObject(forKey: "NSWindow Frame PekafanMain")
     AppMenu.install(target: self)
 
     let content = NSView(frame: NSRect(x: 0, y: 0, width: 920, height: 580))
     content.wantsLayer = true
     content.layer?.backgroundColor = tuiBackground.cgColor
+    content.autoresizingMask = [.width, .height]
     content.autoresizesSubviews = true
 
-    let term = LocalProcessTerminalView(frame: content.bounds)
-    term.autoresizingMask = [.width, .height]
+    let term = LocalProcessTerminalView(frame: NSRect(
+      x: 0, y: 0,
+      width: content.bounds.width,
+      height: max(content.bounds.height - AppDelegate.dashboardTopInset, 0)
+    ))
+    term.autoresizingMask = []
     term.processDelegate = self
     term.nativeBackgroundColor = tuiBackground
     term.nativeForegroundColor = tuiText
@@ -119,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     overlay.onSlider1 = { [weak self] v in self?.userMovedSlider(index: 1, level: v) }
     self.fanOverlay = overlay
     fanMenu.install()
+    probeMenuBarTemp(force: true)
     fanMenu.onShowDashboard = { [weak self] in self?.showMainWindow(nil) }
     fanMenu.onQuit = { [weak self] in self?.quitFully(nil) }
     fanMenu.overlay.onSlider0 = { [weak self] v in self?.userMovedSlider(index: 0, level: v) }
@@ -126,6 +146,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     // RAM list sits above the TUI/stripes but under Temp/Power/Fans so it cannot
     // paint over the bottom band if the box height is a cell off.
     content.addSubview(ramAppsList, positioned: .above, relativeTo: graphStripes)
+    // RAM graph sits under the app list and uses the same sample as CPU/GPU/Power.
+    content.addSubview(ramPanel, positioned: .below, relativeTo: ramAppsList)
+    // Same pipe tick as Temp/Power — covers macmon’s own E-CPU / P-CPU / GPU graphs.
+    content.addSubview(eCpuPanel, positioned: .above, relativeTo: graphStripes)
+    content.addSubview(pCpuPanel, positioned: .above, relativeTo: graphStripes)
+    content.addSubview(gpuPanel, positioned: .above, relativeTo: graphStripes)
 
     // Temp (middle) + Power (right) over macmon; fans in the CPU cell on top.
     bottomChrome.install(on: content)
@@ -137,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     content.addSubview(ramButton)
     content.addSubview(helpLinePatch)
     content.addSubview(settingsButton)
+    content.addSubview(headerBar, positioned: .below, relativeTo: settingsButton)
     content.addSubview(cpuLeftTitle)
     content.addSubview(cpuRightTitle)
     content.addSubview(cpuHeaderPatch)
@@ -147,16 +174,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       backing: .buffered,
       defer: false
     )
-    window.title = "MacmonDash"
+    window.title = "Pekafan"
     window.contentView = content
     window.backgroundColor = tuiBackground
-    // Force free pixel resize (terminals often snap to cell size).
+    // 1×1, not 0×0. Zero increments tell the window server the frame cannot change.
     window.resizeIncrements = NSSize(width: 1, height: 1)
-    window.aspectRatio = .zero
-    window.contentAspectRatio = .zero
-    window.minSize = NSSize(width: 500, height: 320)
+    window.contentResizeIncrements = NSSize(width: 1, height: 1)
+    window.minSize = ResizableMacmonWindow.minFrame
     window.maxSize = NSSize(width: 50_000, height: 50_000)
-    window.contentMinSize = NSSize(width: 500, height: 320)
+    window.contentMinSize = NSSize(width: 640, height: 380)
     window.contentMaxSize = NSSize(width: 50_000, height: 50_000)
     window.isReleasedWhenClosed = false
     window.styleMask.insert(.resizable)
@@ -203,6 +229,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     ThermalAlerts.requestAuthorizationIfNeeded()
     applyFanModeCadence()
 
+    // If any sparkline falls behind, or the pipe dies, put every graph back on one clock.
+    let watch = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+      Task { @MainActor in
+        self?.healDashboardIfNeeded()
+        self?.recoverMenuBarTempIfNeeded()
+      }
+    }
+    RunLoop.main.add(watch, forMode: .common)
+    graphWatchTimer = watch
     // While any fan is held manual (user or auto curve), keep the helper watchdog fed.
     pingTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
       Task { @MainActor in
@@ -219,8 +254,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       guard let self else { return }
       self.helperSetup.showWelcomeIfNeeded(window: self.window)
     }
-    // Optional GitHub Releases check (one GET). Silent unless a newer tag exists.
-    UpdateChecker.checkOnLaunch(window: window)
+    // Sparkle: periodic quiet checks; Settings shows the Update button (no launch popup).
+    UpdateManager.shared.onStateChange = { [weak self] state in
+      guard let self else { return }
+      if case .updateAvailable = state {
+        self.settingsButton.hasUpdate = true
+      } else {
+        self.settingsButton.hasUpdate = false
+      }
+      self.settingsPanel?.applyUpdateState(state)
+    }
+    UpdateManager.shared.onManualUpdateFound = { [weak self] in
+      self?.showSettings(nil)
+    }
+    UpdateManager.shared.onWillRelaunch = { [weak self] in
+      FanPrivileged.setAutoSilently(fanIndex: 0)
+      FanPrivileged.setAutoSilently(fanIndex: 1)
+      self?.allowTerminate = true
+    }
+    UpdateManager.shared.start(windowProvider: { [weak self] in self?.window })
 
     ClusterLabels.load { [weak self] fix in
       guard let self else { return }
@@ -232,7 +284,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   // MARK: - Menu actions
 
   @objc func checkForUpdates(_ sender: Any?) {
-    UpdateChecker.check(manual: true, window: window)
+    if settingsPanel?.window?.isVisible != true {
+      showSettings(nil)
+    } else {
+      settingsPanel?.window?.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+    }
+    UpdateManager.shared.checkManually(window: settingsPanel?.window)
   }
 
   @objc func showSettings(_ sender: Any?) {
@@ -254,13 +312,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     } else {
       releaseAutoFans(reason: "settings-manual")
     }
-    bottomChrome.update(lastMetrics)
+    applyDashboardSample(lastMetrics)
     fanMenu.update(
       fans: lastMetrics.fans,
       manual0: sliderDisplay0(),
       manual1: sliderDisplay1(),
-      tempC: lastMetrics.displayTemp,
-      mode: AppSettings.fanControlMode
+      tempC: lastMetrics.menuBarTemp,
+      mode: AppSettings.fanControlMode,
+      tempSource: lastMetrics.menuBarTempSource
     )
     if window?.isVisible == true {
       fanOverlay?.update(
@@ -273,12 +332,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     settingsButton.needsDisplay = true
   }
 
-  /// Pipe interval: 1s while Auto is on (even parked); else dashboard/background cadence.
+  /// Pipe interval must match the TUI while the dashboard is open, or Power/Temp
+  /// drift against the CPU graphs. Parked: Auto stays at 1s; Manual uses background.
   private func applyFanModeCadence() {
-    if AppSettings.fanControlMode == .auto {
-      metricsPipe.setIntervalMs(MetricsCadence.foregroundMs)
-    } else if window?.isVisible == true {
+    if window?.isVisible == true {
       metricsPipe.setIntervalMs(MetricsCadence.dashboardMs)
+    } else if AppSettings.fanControlMode == .auto {
+      metricsPipe.setIntervalMs(MetricsCadence.foregroundMs)
     } else {
       metricsPipe.setIntervalMs(MetricsCadence.backgroundMs)
     }
@@ -333,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     )
     NSApp.orderFrontStandardAboutPanel(options: [
       .credits: credits,
-      .applicationName: "MacmonDash",
+      .applicationName: "Pekafan",
     ])
     NSApp.activate(ignoringOtherApps: true)
   }
@@ -374,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   }
 
   @objc func openIssues(_ sender: Any?) {
-    NSWorkspace.shared.open(AppMenu.repoURL.appendingPathComponent("issues"))
+    NSWorkspace.shared.open(AppMenu.reportBugURL)
   }
 
   /// Keep the helper items honest: Install / Update / Remove per current state.
@@ -449,12 +509,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       startAttempts = 0
       scheduleStart()
     }
+    // History may have advanced while parked; paint the existing sparklines now.
+    eCpuPanel.redraw()
+    pCpuPanel.redraw()
+    gpuPanel.redraw()
+    ramPanel.redraw()
+    bottomChrome.tempPanel.redraw()
+    bottomChrome.powerPanel.redraw()
     relayoutOverlay()
   }
 
   /// Fans in the CPU cell + Temp/Power panels on the terminal grid.
   @objc private func relayoutOverlay() {
     guard let root = window?.contentView, let overlay = fanOverlay, let term = terminal else { return }
+    // Keep a 4pt strip above the TUI. Autoresizing is off so a resize cannot fill it again.
+    let termFrame = NSRect(
+      x: 0, y: 0,
+      width: root.bounds.width,
+      height: max(root.bounds.height - AppDelegate.dashboardTopInset, 0)
+    )
+    if term.frame != termFrame {
+      term.frame = termFrame
+    }
+    let dims = term.terminalDimensions
+    if dims.cols > 8, dims.rows > 8 {
+      termCols = dims.cols
+      termRows = dims.rows
+    }
     let scale = window?.backingScaleFactor ?? 2
     let font = term.font
     let grid = TerminalGrid(
@@ -473,16 +554,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
 
     if let g = grid {
       let top = TuiTopLayout(cols: g.cols, rows: g.rows)
-      // Hide RAM graph stripes while the app list covers that cell.
-      var stripeCells = [top.cpuLeft, top.cpuRight, top.gpu]
-      if !showingRamApps { stripeCells.insert(top.ram, at: 2) }
-      graphStripes.place(grid: g, cells: stripeCells)
+      // One sample clock draws every graph. macmon’s own sparklines stay covered.
+      graphStripes.place(grid: g, cells: [])
+      eCpuPanel.place(grid: g, cell: top.cpuLeft)
+      pCpuPanel.place(grid: g, cell: top.cpuRight)
+      gpuPanel.place(grid: g, cell: top.gpu)
+      ramPanel.place(grid: g, cell: top.ram)
       // Text button on the RAM box title row, just left of the right-aligned
       // " SWAP x.xx / y.y GB " title (20 cells, ends 1 cell before the corner).
       let ram = top.ram
-      let swapStart = ram.col + ram.w - 1 - 20
       let bw = ramButton.widthInCells
-      let bcol = swapStart - 1 - bw
+      let swapCells = 20
+      let innerChars = max(ram.w - 2, 0)
+      let buttonSlot = bw + 2
+      // Keep the RAM total readable. SWAP yields the row when both will not fit.
+      let showSwap = innerChars >= buttonSlot + swapCells + 18
+      ramPanel.setTitleTail(blankCells: buttonSlot, swap: showSwap)
+      let rightCount = min(buttonSlot + (showSwap ? swapCells : 0), innerChars)
+      let bcol = ram.col + 1 + max(innerChars - rightCount, 0)
       ramButton.font = g.font
       ramButton.baselineOffset = g.baselineOffset
       ramButton.cellW = g.cellW
@@ -523,36 +612,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
         ramAppsList.isHidden = true
       }
 
-      // macmon 0.7.2 mislabels clusters on macOS 27. Titles sit on the box
-      // border: one leading space, then "X-CPU".
-      placePatch(
-        cpuLeftTitle, text: clusterFix.leftTitle, width: ClusterCorrection.boxTitleWidth,
-        col: top.cpuLeft.col + 2, row: top.cpuLeft.row, grid: g
-      )
-      placePatch(
-        cpuRightTitle, text: clusterFix.rightTitle, width: ClusterCorrection.boxTitleWidth,
-        col: top.cpuRight.col + 2, row: top.cpuRight.row, grid: g
-      )
-      placePatch(
-        cpuHeaderPatch, text: clusterFix.headerText, width: clusterFix.headerWidth,
-        col: clusterFix.headerCol, row: top.outer.row, grid: g
-      )
+      // Cluster names are drawn by the usage panels (full "E-CPU 36% @ …" title).
+      cpuLeftTitle.frame = .zero
+      cpuRightTitle.frame = .zero
+      cpuHeaderPatch.frame = .zero
+      // Whole top row, so macmon's version string and border glyphs cannot show through.
+      let swForHeader = SettingsGearButton.widthInCells
+      headerBar.font = g.font
+      headerBar.baselineOffset = g.baselineOffset
+      headerBar.cellW = g.cellW
+      headerBar.rightInsetCells = swForHeader
+      if let chip = clusterFix.chipLine, !chip.isEmpty {
+        headerBar.title = chip
+        headerBar.frame = g.rect(col: 0, row: top.outer.row, w: g.cols, h: 1)
+      } else {
+        let start = min(36, max(g.cols - swForHeader - 1, 0))
+        headerBar.title = ""
+        headerBar.frame = g.rect(col: start, row: top.outer.row, w: max(g.cols - start, 1), h: 1)
+      }
 
-      // Cover macmon’s help footer and add 'm' - memory.
-      let help = helpLineText()
+      // Cover macmon’s help footer and add 'm' - memory. Clip when the window is narrow.
+      let helpFull = helpLineText()
+      let helpBudget = max(g.cols - 4, 0)
+      let help = helpFull.count > helpBudget ? String(helpFull.prefix(helpBudget)) : helpFull
       placePatch(
         helpLinePatch, text: help, width: help.count,
-        col: max(g.cols - 1 - help.count, 0), row: g.rows - 1, grid: g
+        col: max(g.cols - 2 - help.count, 0), row: g.rows - 1, grid: g
       )
 
       // Cover macmon’s right-aligned “macmon v0.7.2” with a Settings gear.
       let sw = SettingsGearButton.widthInCells
-      let scol = top.outer.col + top.outer.w - 1 - sw
+      let scol = max(top.outer.col + top.outer.w - 1 - sw, 0)
       settingsButton.font = g.font
       settingsButton.baselineOffset = g.baselineOffset
       settingsButton.frame = g.rect(col: scol, row: top.outer.row, w: sw, h: 1)
     } else {
       graphStripes.place(grid: nil, cells: [])
+      eCpuPanel.frame = .zero
+      pCpuPanel.frame = .zero
+      gpuPanel.frame = .zero
+      ramPanel.frame = .zero
       ramButton.frame = .zero
       ramAppsList.frame = .zero
       ramAppsList.isHidden = true
@@ -561,6 +660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       cpuLeftTitle.frame = .zero
       cpuRightTitle.frame = .zero
       cpuHeaderPatch.frame = .zero
+      headerBar.frame = .zero
     }
     _ = root
   }
@@ -586,6 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
 
   private func setRamAppsVisible(_ on: Bool) {
     showingRamApps = on
+    if !on { ramAppsList.clearSelection() }
     ramButton.label = on ? "HIDE" : "SHOW"
     ramButton.toolTip = on ? "Hide memory app list (m / Esc)" : "Show top memory apps (m)"
     if on {
@@ -616,13 +717,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     // Each callback is one full tick: fans + power + package/battery temps together.
     metricsPipe.onUpdate = { [weak self] m in
       guard let self else { return }
+      if m.menuBarTemp > 1 { self.lastPipeTempAt = Date() }
       let dashboardUp = self.window?.isVisible == true
-      // Sparklines must advance every tick (even when flat) or they drift vs macmon.
-      if dashboardUp {
-        self.bottomChrome.update(m)
-        if self.showingRamApps {
-          self.refreshRamAppsList()
-        }
+      // One macmon10 sample advances RAM, CPU, GPU, Temp, and Power together,
+      // including while parked so the graphs keep history across reopen.
+      self.applyDashboardSample(m)
+      if dashboardUp && self.showingRamApps {
+        self.refreshRamAppsList()
       }
       var autoChanged = false
       // Auto curve, or hard-limit safety even if the user left Manual on.
@@ -665,14 +766,144 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
         self.fanOverlay?.update(fans: fans, manual0: d0, manual1: d1, tempC: tempC)
       }
       self.fanMenu.update(
-        fans: fans, manual0: d0, manual1: d1, tempC: tempC,
-        mode: AppSettings.fanControlMode
+        fans: fans, manual0: d0, manual1: d1, tempC: m.menuBarTemp,
+        mode: AppSettings.fanControlMode,
+        tempSource: m.menuBarTempSource
       )
     }
-    let startMs = AppSettings.fanControlMode == .auto
+    metricsPipe.onUnexpectedExit = { [weak self] in
+      guard let self else { return }
+      if self.window?.isVisible == true {
+        self.healDashboard(reason: "pipe-exit")
+      } else {
+        self.restartPipeInBackgroundIfNeeded()
+      }
+    }
+    // Window is visible at launch — start on the same ladder as the TUI.
+    metricsPipe.start(macmon10Path: path, intervalMs: MetricsCadence.dashboardMs)
+  }
+
+  /// The only place a sample is written into the graphs. One call, every panel.
+  private func applyDashboardSample(_ m: LiveMetrics) {
+    bottomChrome.update(m)
+    eCpuPanel.updateLoad(
+      name: clusterFix.leftTitle ?? "E-CPU",
+      fraction: m.eUsage,
+      freqMhz: m.eFreqMhz
+    )
+    pCpuPanel.updateLoad(
+      name: clusterFix.rightTitle ?? "P-CPU",
+      fraction: m.pUsage,
+      freqMhz: m.pFreqMhz
+    )
+    gpuPanel.updateLoad(name: "GPU", fraction: m.gpuUsage, freqMhz: m.gpuFreqMhz)
+    ramPanel.updateMemory(
+      usedBytes: m.ramUsed,
+      totalBytes: m.ramTotal,
+      swapUsed: m.swapUsed,
+      swapTotal: m.swapTotal
+    )
+    lastGraphTick = Date()
+  }
+
+  private func resetDashboardGraphs() {
+    bottomChrome.resetHistory()
+    eCpuPanel.resetHistory()
+    pCpuPanel.resetHistory()
+    gpuPanel.resetHistory()
+    ramPanel.resetHistory()
+  }
+
+  /// Sample counts for every sparkline. They must all match.
+  private var graphSampleCounts: [Int] {
+    [eCpuPanel.sampleCount, pCpuPanel.sampleCount, gpuPanel.sampleCount, ramPanel.sampleCount]
+      + bottomChrome.sparklineCounts
+  }
+
+  /// Display-only TempProbe sample when the pipe has not delivered a recent reading.
+  private func probeMenuBarTemp(force: Bool = false) {
+    if !force, Date().timeIntervalSince(lastPipeTempAt) <= 6 { return }
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let pkg = TempProbe.sample()
+      let tempC = pkg.displayFallback
+      guard tempC > 1 else { return }
+      let source: String = {
+        if pkg.hottest > 1 { return "PMU TP package" }
+        if pkg.dieFallback > 1 { return "Die sensor" }
+        if pkg.otherFallback > 1 { return "System sensor" }
+        if pkg.battery > 1 { return "Battery sensor" }
+        return ""
+      }()
+      DispatchQueue.main.async {
+        guard let self else { return }
+        if !force, Date().timeIntervalSince(self.lastPipeTempAt) <= 6 { return }
+        if force, self.lastPipeTempAt != .distantPast,
+           Date().timeIntervalSince(self.lastPipeTempAt) <= 6 { return }
+        self.fanMenu.update(
+          fans: self.lastMetrics.fans,
+          manual0: self.sliderDisplay0(),
+          manual1: self.sliderDisplay1(),
+          tempC: tempC,
+          mode: AppSettings.fanControlMode,
+          tempSource: source
+        )
+      }
+    }
+  }
+
+  /// Keep the menu-bar number alive when macmon10 is stalled, parked, or dead.
+  private func recoverMenuBarTempIfNeeded() {
+    restartPipeInBackgroundIfNeeded()
+    probeMenuBarTemp()
+  }
+
+  /// Restart the metrics pipe while parked; dashboard heals stay in `healDashboard`.
+  private func restartPipeInBackgroundIfNeeded() {
+    guard window?.isVisible != true else { return }
+    guard !metricsPipe.isRunning else { return }
+    guard Date().timeIntervalSince(lastPipeRestartAt) > 8 else { return }
+    guard let path = resourcePath("macmon10") else { return }
+    lastPipeRestartAt = Date()
+    log.info("metrics pipe restart (menu bar)")
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+    let interval = AppSettings.fanControlMode == .auto
       ? MetricsCadence.foregroundMs
-      : MetricsCadence.dashboardMs
-    metricsPipe.start(macmon10Path: path, intervalMs: startMs)
+      : MetricsCadence.backgroundMs
+    metricsPipe.start(macmon10Path: path, intervalMs: interval)
+  }
+
+  /// Puts a split or stalled dashboard back on one clock.
+  private func healDashboardIfNeeded() {
+    guard window?.isVisible == true else { return }
+    let counts = graphSampleCounts
+    if let first = counts.first, counts.contains(where: { $0 != first }) {
+      healDashboard(reason: "split-history")
+      return
+    }
+    if ramPanel.frame.width < 2 || eCpuPanel.frame.width < 2 {
+      relayoutOverlay()
+    }
+    let interval = Double(max(MetricsCadence.dashboardMs, 250)) / 1000
+    if metricsPipe.currentIntervalMs != MetricsCadence.dashboardMs || !metricsPipe.isRunning {
+      healDashboard(reason: "interval")
+      return
+    }
+    if let lastGraphTick, Date().timeIntervalSince(lastGraphTick) > interval * 3 {
+      healDashboard(reason: "stale")
+    }
+  }
+
+  private func healDashboard(reason: String) {
+    guard Date().timeIntervalSince(lastGraphHeal) > 8 else { return }
+    lastGraphHeal = Date()
+    log.info("dashboard heal \(reason)")
+    // Transient interval/stale/pipe-exit heals keep sparkline history.
+    if reason == "split-history" {
+      resetDashboardGraphs()
+    }
+    guard window?.isVisible == true else { return }
+    metricsPipe.realign(intervalMs: MetricsCadence.dashboardMs)
+    relayoutOverlay()
   }
 
   private func applyAutoFan(_ m: LiveMetrics) {
@@ -753,7 +984,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       guard let self else { return event }
       guard self.window?.isKeyWindow == true, self.window?.isVisible == true else { return event }
       let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-      // Ctrl+C quits macmon; ⌘ shortcuts belong to the menu.
+      // RAM list copy stays here so macmon keeps the keyboard the rest of the time.
+      if mods.contains(.command), !mods.contains(.control), !mods.contains(.option),
+         self.showingRamApps,
+         let ch = event.charactersIgnoringModifiers?.lowercased() {
+        if ch == "c", self.ramAppsList.copySelectionIfAny() { return nil }
+        if ch == "a" {
+          self.ramAppsList.selectAllRows()
+          return nil
+        }
+      }
+      // Ctrl+C quits macmon; other ⌘ shortcuts belong to the menu.
       if mods.contains(.control) || mods.contains(.command) || mods.contains(.option) {
         return event
       }
@@ -783,6 +1024,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       }
       return event
     }
+    mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+      guard let self, event.window === self.window, self.showingRamApps else { return event }
+      let point = self.ramAppsList.convert(event.locationInWindow, from: nil)
+      if !self.ramAppsList.bounds.contains(point) {
+        self.ramAppsList.clearSelection()
+      }
+      return event
+    }
+  }
+
+  /// Edit ▸ Copy. The RAM list wins when it has a selection; otherwise the terminal.
+  @objc func copy(_ sender: Any?) {
+    if showingRamApps, ramAppsList.copySelectionIfAny() { return }
+    terminal?.copy(sender ?? self)
+  }
+
+  /// Edit ▸ Select All. While the memory list is open, that list is the selection.
+  @objc func selectAll(_ sender: Any?) {
+    if showingRamApps {
+      ramAppsList.selectAllRows()
+      return
+    }
+    terminal?.selectAll(sender)
   }
 
   private func applyMacmonConfigSync(restartPipe: Bool) {
@@ -792,7 +1056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       MetricsCadence.dashboardMs = interval
       let changed = interval != prev || MetricsCadence.intervalMs != interval
       if changed, window?.isVisible == true || restartPipe {
-        bottomChrome.resetHistory()
+        resetDashboardGraphs()
         metricsPipe.setIntervalMs(interval)
       }
     }
@@ -804,14 +1068,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   private func refreshOverlayTheme() {
     bottomChrome.applyTheme()
     fanOverlay?.applyTheme()
-    fanMenu.overlay.applyTheme()
+    fanMenu.applyTheme()
+    settingsPanel?.applyTheme()
     ramButton.needsDisplay = true
     ramAppsList.needsDisplay = true
+    eCpuPanel.needsDisplay = true
+    pCpuPanel.needsDisplay = true
+    gpuPanel.needsDisplay = true
+    ramPanel.needsDisplay = true
     helpLinePatch.needsDisplay = true
     settingsButton.needsDisplay = true
     cpuLeftTitle.needsDisplay = true
     cpuRightTitle.needsDisplay = true
     cpuHeaderPatch.needsDisplay = true
+    headerBar.needsDisplay = true
   }
 
   /// Either surface (window or menu bar) moved a fan slider.
@@ -917,7 +1187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       Bundle.main.resourceURL?.appendingPathComponent(name),
       Bundle.module.url(forResource: name, withExtension: nil),
       Bundle.main.resourceURL?
-        .appendingPathComponent("MacmonDash_MacmonDash.bundle")
+        .appendingPathComponent("Pekafan_Pekafan.bundle")
         .appendingPathComponent(name),
     ]
     for case let url? in candidates where fm.fileExists(atPath: url.path) {
@@ -953,7 +1223,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     pipeRealignWork?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self, self.started, self.window?.isVisible == true else { return }
-      self.bottomChrome.resetHistory()
       self.metricsPipe.realign(intervalMs: MetricsCadence.dashboardMs)
     }
     pipeRealignWork = work
@@ -971,9 +1240,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   func applicationWillTerminate(_ notification: Notification) {
     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     keyMonitor = nil
+    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    mouseMonitor = nil
     pipeRealignWork?.cancel()
     pipeRealignWork = nil
     autoWriteWork?.cancel()
+    graphWatchTimer?.invalidate()
     pingTimer?.invalidate()
     // Always hand fans back to macOS on exit (manual or auto curve).
     FanPrivileged.setAutoSilently(fanIndex: 0)
@@ -990,7 +1262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
   }
 
   func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
-    window?.title = title.isEmpty ? "MacmonDash" : title
+    window?.title = title.isEmpty ? "Pekafan" : title
   }
 
   func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}

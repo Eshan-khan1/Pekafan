@@ -180,12 +180,12 @@ final class SMCClient {
 enum FanHelperCLI {
   static func run(_ argv: [String]) -> Int32 {
     guard argv.count >= 2, let fanIndex = Int(argv[0]), (0...9).contains(fanIndex) else {
-      fputs("Usage: MacmonDash --smc-fan <index> <rpm|auto>\n", stderr)
+      fputs("Usage: Pekafan --smc-fan <index> <rpm|auto>\n", stderr)
       return 1
     }
     let smc = SMCClient()
     guard smc.open() else {
-      fputs("MacmonDash: cannot open AppleSMC\n", stderr)
+      fputs("Pekafan: cannot open AppleSMC\n", stderr)
       return 1
     }
     defer { smc.close() }
@@ -232,13 +232,13 @@ enum FanHelperCLI {
     }
 
     guard let rpm = Double(argv[1]), rpm >= 0, rpm <= 20000 else {
-      fputs("MacmonDash: rpm out of range\n", stderr)
+      fputs("Pekafan: rpm out of range\n", stderr)
       return 1
     }
 
     let modeOK = setMode(1)
     if !modeOK {
-      fputs("MacmonDash: mode sticky — still writing target RPM\n", stderr)
+      fputs("Pekafan: mode sticky — still writing target RPM\n", stderr)
     }
     if var flags = smc.readUInt8("FS! ") {
       flags |= (1 << fanIndex)
@@ -267,18 +267,18 @@ enum FanHelperCLI {
 enum FanDaemon {
   /// Bumped whenever the line protocol changes; the app upgrades older helpers.
   static let protocolVersion = 2
-  /// Overridable for unprivileged protocol tests (`MACMONDASH_FAN_SOCKET=/tmp/x.sock`).
+  /// Overridable for unprivileged protocol tests (`PEKAFAN_FAN_SOCKET=/tmp/x.sock`).
   static let socketPath =
-    ProcessInfo.processInfo.environment["MACMONDASH_FAN_SOCKET"] ?? "/var/run/macmondash-fan.sock"
-  static let helperID = "com.local.macmondash.fanhelper"
-  static let helperPath = "/usr/local/libexec/macmondash-fanhelper"
-  static let plistPath = "/Library/LaunchDaemons/com.local.macmondash.fanhelper.plist"
-  static let logPath = "/var/log/macmondash-fanhelper.log"
+    ProcessInfo.processInfo.environment["PEKAFAN_FAN_SOCKET"] ?? "/var/run/pekafan-fan.sock"
+  static let helperID = "com.local.pekafan.fanhelper"
+  static let helperPath = "/usr/local/libexec/pekafan-fanhelper"
+  static let plistPath = "/Library/LaunchDaemons/com.local.pekafan.fanhelper.plist"
+  static let logPath = "/var/log/pekafan-fanhelper.log"
 
   /// Safety net: if the app stops talking to us (crash, force-quit) while any
   /// fan is in manual mode, hand the fans back to macOS after this long.
   static let watchdogTimeout: TimeInterval =
-    Double(ProcessInfo.processInfo.environment["MACMONDASH_WATCHDOG"] ?? "") ?? 30
+    Double(ProcessInfo.processInfo.environment["PEKAFAN_WATCHDOG"] ?? "") ?? 30
 
   private static let stateLock = NSLock()
   private static var manualFans = Set<Int>()
@@ -459,6 +459,16 @@ enum FanDaemon {
       return 1
     }
 
+    // Previous install used the MacmonDash helper identity. Remove it so only Pekafan remains.
+    _ = shell("/bin/launchctl", ["bootout", "system/com.local.macmondash.fanhelper"])
+    for old in [
+      "/Library/LaunchDaemons/com.local.macmondash.fanhelper.plist",
+      "/usr/local/libexec/macmondash-fanhelper",
+      "/var/run/macmondash-fan.sock",
+      "/var/log/macmondash-fanhelper.log",
+    ] where fm.fileExists(atPath: old) {
+      try? fm.removeItem(atPath: old)
+    }
     _ = shell("/bin/launchctl", ["bootout", "system/\(helperID)"])
     _ = shell("/bin/launchctl", ["bootstrap", "system", plistPath])
     _ = shell("/bin/launchctl", ["enable", "system/\(helperID)"])
@@ -531,7 +541,7 @@ enum HelperState: Equatable {
 /// Talks to the root helper. Never prompts for a password by itself — the UI
 /// decides when to call `installOrUpdate()` (see `HelperSetup`).
 enum FanPrivileged {
-  private static let queue = DispatchQueue(label: "com.local.macmondash.fan")
+  private static let queue = DispatchQueue(label: "com.local.pekafan.fan")
 
   static var executablePath: String {
     Bundle.main.executablePath ?? CommandLine.arguments[0]

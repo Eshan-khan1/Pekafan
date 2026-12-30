@@ -1,6 +1,6 @@
 import Foundation
 import Darwin
-import MacmonDashCore
+import PekafanCore
 
 /// Control / auto-controller snapshot attached to each training sample.
 struct HardwareTrackContext: Equatable {
@@ -14,21 +14,21 @@ struct HardwareTrackContext: Equatable {
 
 /// Always-on hardware tracker for LLM training.
 ///
-/// Writes under `~/Library/Logs/MacmonDash/`:
+/// Writes under `~/Library/Logs/Pekafan/`:
 /// - `thermal_samples.jsonl` — one JSON object per tick (observation + teacher label + SFT messages)
 /// - `metrics.csv` — flat CSV for spreadsheets / debugging
 ///
 /// Temperatures: **PMU TP\*s** (package CPU/system) and **PMU TP\*g** (package GPU)
 /// from `TempProbe` are the authoritative sensors (`package_cpu_c` / `package_gpu_c`).
 enum MetricsLogger {
-  private static let queue = DispatchQueue(label: "com.local.macmondash.metrics-log", qos: .utility)
+  private static let queue = DispatchQueue(label: "com.local.pekafan.metrics-log", qos: .utility)
   private static let iso: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     return f
   }()
 
-  private static let schema = "macmondash.thermal.v1"
+  private static let schema = "pekafan.thermal.v1"
   private static var machineCache: [String: Any]?
   private static let machineLock = NSLock()
   private static var samplesWritten: UInt64 = 0
@@ -36,12 +36,12 @@ enum MetricsLogger {
   /// True after `samplesWritten` has been seeded from the on-disk JSONL.
   private static var seededFromDisk = false
 
-  /// Always on while the app runs — every metrics tick is recorded.
-  static var isTrackingActive: Bool { true }
+  /// True while the Settings switch is on. Off keeps the files and skips new samples.
+  static var isTrackingActive: Bool { AppSettings.hardwareTrackingEnabled }
 
   private static var logDir: URL {
     FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Logs/MacmonDash", isDirectory: true)
+      .appendingPathComponent("Library/Logs/Pekafan", isDirectory: true)
   }
 
   private static var jsonlURL: URL { logDir.appendingPathComponent("thermal_samples.jsonl") }
@@ -59,7 +59,7 @@ enum MetricsLogger {
     queue.sync {
       seedCountFromDiskIfNeeded()
       return (
-        true,
+        AppSettings.hardwareTrackingEnabled,
         samplesWritten,
         lastSampleAt,
         jsonlURL.path,
@@ -68,9 +68,20 @@ enum MetricsLogger {
     }
   }
 
+  /// Persist the switch and wait until any in-flight sample has been written.
+  static func setTrackingEnabled(_ enabled: Bool) {
+    AppSettings.hardwareTrackingEnabled = enabled
+    queue.sync {}
+  }
+
   /// Primary entry: metrics + optional control context for labeled training rows.
   static func append(_ m: LiveMetrics, context: HardwareTrackContext? = nil) {
+    #if PEKAFAN_SHIP
+    // Downloadable builds omit the personal tracking controls and do not record.
+    return
+    #else
     queue.async {
+      guard AppSettings.hardwareTrackingEnabled else { return }
       ensureDir()
       seedCountFromDiskIfNeeded()
       writeReadmeIfNeeded()
@@ -79,6 +90,7 @@ enum MetricsLogger {
       samplesWritten &+= 1
       lastSampleAt = Date()
     }
+    #endif
   }
 
   /// Count existing JSONL lines once so Settings shows the real dataset size after relaunch.
@@ -379,13 +391,13 @@ enum MetricsLogger {
     let fm = FileManager.default
     guard !fm.fileExists(atPath: readmeURL.path) else { return }
     let text = """
-      # MacmonDash thermal dataset
+      # Pekafan thermal dataset
 
       ## Files
       - `thermal_samples.jsonl` — **primary LLM training file** (one JSON object per line)
       - `metrics.csv` — flat export for spreadsheets
 
-      ## Schema (`schema`: `macmondash.thermal.v1`)
+      ## Schema (`schema`: `pekafan.thermal.v1`)
       - `sensors.package_cpu_*` — PMU TP*s (package CPU / system), °C and °F
       - `sensors.package_gpu_*` — PMU TP*g (package GPU), °C and °F
       - `sensors.package_hot_*` — max(package CPU, package GPU) — control input

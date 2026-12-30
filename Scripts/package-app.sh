@@ -4,21 +4,27 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-APP_NAME="MacmonDash"
+APP_NAME="Pekafan"
 BUILD_DIR="$ROOT/.build/release"
 APP_DIR="$ROOT/dist/${APP_NAME}.app"
 INSTALL_DIR="/Applications/${APP_NAME}.app"
-# INSTALL=0 ./Scripts/package-app.sh  → build dist/MacmonDash.app only (CI / release)
+# INSTALL=0 ./Scripts/package-app.sh  → build dist/Pekafan.app only (CI / release)
 INSTALL="${INSTALL:-1}"
 VERSION="${VERSION:-1.0.0}"
+# SHIP=1 builds the downloadable app without the personal tracking controls.
+SHIP="${SHIP:-0}"
 
 echo "==> Building $APP_NAME (release)"
-swift build -c release --product MacmonDash
+if [[ "$SHIP" == "1" ]]; then
+  swift build -c release --product Pekafan -Xswiftc -DPEKAFAN_SHIP
+else
+  swift build -c release --product Pekafan
+fi
 
-BIN="$BUILD_DIR/MacmonDash"
+BIN="$BUILD_DIR/Pekafan"
 if [[ ! -x "$BIN" ]]; then
   # SPM may put binary in arch triple folder
-  BIN="$(find "$ROOT/.build" -type f -name MacmonDash -path '*/release/MacmonDash' | head -1)"
+  BIN="$(find "$ROOT/.build" -type f -name Pekafan -path '*/release/Pekafan' | head -1)"
 fi
 if [[ ! -x "$BIN" ]]; then
   echo "Built binary not found" >&2
@@ -27,15 +33,28 @@ fi
 
 echo "==> Assembling $APP_DIR"
 rm -rf "$ROOT/dist"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Frameworks"
 
 cp "$BIN" "$APP_DIR/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_DIR/Contents/MacOS/$APP_NAME"
 
+# Sparkle.framework (SPM binary artifact) must live in Contents/Frameworks.
+SPARKLE_FW="$(find "$ROOT/.build" -type d -name 'Sparkle.framework' -path '*macos*' | head -1)"
+if [[ -z "$SPARKLE_FW" || ! -d "$SPARKLE_FW" ]]; then
+  echo "Sparkle.framework not found under $ROOT/.build" >&2
+  exit 1
+fi
+cp -R "$SPARKLE_FW" "$APP_DIR/Contents/Frameworks/Sparkle.framework"
+
+# Ensure the bundled binary can load Sparkle from Contents/Frameworks.
+if ! otool -l "$APP_DIR/Contents/MacOS/$APP_NAME" | grep -q '@executable_path/../Frameworks'; then
+  install_name_tool -add_rpath @executable_path/../Frameworks "$APP_DIR/Contents/MacOS/$APP_NAME"
+fi
+
 # Prefer SPM-bundled resource from build, else project Resources
 MACMON_SRC=""
-if [[ -x "$ROOT/Sources/MacmonDash/Resources/macmon" ]]; then
-  MACMON_SRC="$ROOT/Sources/MacmonDash/Resources/macmon"
+if [[ -x "$ROOT/Sources/Pekafan/Resources/macmon" ]]; then
+  MACMON_SRC="$ROOT/Sources/Pekafan/Resources/macmon"
 elif [[ -x "$ROOT/Resources/macmon" ]]; then
   MACMON_SRC="$ROOT/Resources/macmon"
 fi
@@ -53,8 +72,8 @@ chmod +x "$APP_DIR/Contents/Resources/macmon"
 
 # Fan poller (macmon 0.10)
 MACMON10=""
-if [[ -x "$ROOT/Sources/MacmonDash/Resources/macmon10" ]]; then
-  MACMON10="$ROOT/Sources/MacmonDash/Resources/macmon10"
+if [[ -x "$ROOT/Sources/Pekafan/Resources/macmon10" ]]; then
+  MACMON10="$ROOT/Sources/Pekafan/Resources/macmon10"
 fi
 SPM10="$(find "$ROOT/.build" -type f -name macmon10 2>/dev/null | head -1 || true)"
 if [[ -n "$SPM10" ]]; then MACMON10="$SPM10"; fi
@@ -70,7 +89,7 @@ fi
 cp "$ROOT/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 # Copy SPM resource bundle if present (Bundle.module)
-RES_BUNDLE="$(find "$ROOT/.build" -type d -name 'MacmonDash_MacmonDash.bundle' 2>/dev/null | head -1 || true)"
+RES_BUNDLE="$(find "$ROOT/.build" -type d -name 'Pekafan_Pekafan.bundle' 2>/dev/null | head -1 || true)"
 if [[ -n "$RES_BUNDLE" ]]; then
   cp -R "$RES_BUNDLE" "$APP_DIR/Contents/Resources/"
 fi
@@ -83,17 +102,17 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>MacmonDash</string>
+  <string>Pekafan</string>
   <key>CFBundleExecutable</key>
   <string>${APP_NAME}</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
-  <string>com.local.macmondash</string>
+  <string>com.local.pekafan</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>MacmonDash</string>
+  <string>Pekafan</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -116,6 +135,18 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
   <string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
+  <key>SUFeedURL</key>
+  <string>${FEED_URL:-https://github.com/Eshan-khan1/Pekafan/releases/latest/download/appcast.xml}</string>
+  <key>SUPublicEDKey</key>
+  <string>${SPARKLE_PUBLIC_KEY:-rjMKmBGa7Ld7Knv3V+ENFsezMsnj1SnICADWQe4CqZ8=}</string>
+  <key>SUEnableAutomaticChecks</key>
+  <true/>
+  <key>SUScheduledCheckInterval</key>
+  <integer>21600</integer>
+  <key>SUAllowsAutomaticUpdates</key>
+  <false/>
+  <key>SUAutomaticallyUpdate</key>
+  <false/>
 </dict>
 </plist>
 EOF
@@ -125,6 +156,7 @@ echo -n 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
 echo "==> Codesigning (ad-hoc)"
 codesign --force --deep -s - "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
 
 if [[ "$INSTALL" != "1" ]]; then
   echo "Done: $APP_DIR"
@@ -138,4 +170,4 @@ codesign --force --deep -s - "$INSTALL_DIR"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALL_DIR" || true
 
 echo "Done: $INSTALL_DIR"
-echo "Launch: open -a MacmonDash"
+echo "Launch: open -a Pekafan"

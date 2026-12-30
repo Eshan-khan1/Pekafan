@@ -1,4 +1,4 @@
-# MacmonDash — real-app checklist
+# Pekafan — real-app checklist
 
 Production-readiness backlog for a real macOS utility. Status is relative to this repo today.
 
@@ -24,7 +24,7 @@ Production-readiness backlog for a real macOS utility. Status is relative to thi
 
 ## Support and feedback
 
-- [~] **Partial** — Help → **Report an Issue** opens GitHub Issues (add issue templates with app version, macOS version, chip)
+- [~] **Partial** — Help → **Report an Issue** opens the Pekafan report page https://eshan-khan1.github.io/Pekafan/report/ (add issue templates with app version, macOS version, chip)
 - [ ] **Todo** — Help → **Send Feedback** / feature-request path (or a dedicated Issues template)
 - [~] **Partial** — About panel with name, credits (`showAbout`); keep `CFBundleShortVersionString` in sync with GitHub releases
 - [~] **Partial** — README: install, Gatekeeper, permissions, uninstall helper, troubleshooting — keep in sync with each release
@@ -35,8 +35,8 @@ Production-readiness backlog for a real macOS utility. Status is relative to thi
 
 - [x] **Done** — Quit restores fans to automatic; helper watchdog returns fans to auto if the app stops pinging
 - [x] **Done** — **Remove Fan Helper…** from the app menu (and CLI uninstall)
-- [x] **Done** — Closing the dashboard / app-menu Quit / ⌘Q parks to the menu-bar temp icon; status-item **Quit MacmonDash** fully exits
-- [x] **Done** — In-app update check against GitHub Releases (`UpdateChecker`; Help / MacmonDash → Check for Updates; silent prompt on launch)
+- [x] **Done** — Closing the dashboard / app-menu Quit / ⌘Q parks to the menu-bar temp icon; status-item **Quit Pekafan** fully exits
+- [x] **Done** — In-app update check against GitHub Releases (`UpdateChecker`; Help / Pekafan → Check for Updates; silent prompt on launch)
 - [~] **Partial** — Graceful handling if `macmon` / metrics pipe exits (message in terminal); no crash reporter yet
 
 ---
@@ -45,14 +45,14 @@ Production-readiness backlog for a real macOS utility. Status is relative to thi
 
 - [ ] **Todo** — Preferences: °C/°F, refresh interval, other light settings
 - [ ] **Todo** — Open at login (menu-bar background mode)
-- [~] **Partial** — App icon, display name, bundle ID `com.local.macmondash`, copyright in Info.plist (consider a reverse-DNS ID under a real domain if distributing widely)
+- [~] **Partial** — App icon, display name, bundle ID `com.local.pekafan`, copyright in Info.plist (consider a reverse-DNS ID under a real domain if distributing widely)
 - [ ] **Todo** — Document sandbox stance: main app + root LaunchDaemon helper (SMC) cannot be fully App Sandbox without a redesign (XPC / blessed helper)
 
 ---
 
 ## Distribution
 
-- [x] **Done** — GitHub Releases with versioned DMG/ZIP and stable `MacmonDash.dmg` / `.zip` names
+- [x] **Done** — GitHub Releases with versioned DMG/ZIP and stable `Pekafan.dmg` / `.zip` names
 - [x] **Done** — One-click Download badge + latest-release links on README
 - [ ] **Todo** — Notarize DMG and staple ticket for clean first launch
 - [x] **Done** — Minimum OS stated: macOS 14+ / Apple Silicon (README + `LSMinimumSystemVersion`)

@@ -1,5 +1,5 @@
 import XCTest
-import MacmonDashCore
+import PekafanCore
 
 final class FanCurveTests: XCTestCase {
   func testBelowRampUsesSystemAuto() {

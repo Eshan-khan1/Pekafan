@@ -1,5 +1,5 @@
 import Foundation
-import MacmonDashCore
+import PekafanCore
 
 /// Always-on thermal fan brain: smoothed curve, high-load early ramp, hard limit.
 final class AutoFanController {

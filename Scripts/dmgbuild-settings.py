@@ -1,19 +1,19 @@
-# dmgbuild settings for MacmonDash (loaded by Scripts/make-release.sh).
+# dmgbuild settings for Pekafan (loaded by Scripts/make-release.sh).
 # Paths are absolute; make-release injects them via defines.
 
 import os
 
-# make-release.sh exports MACMONDASH_ROOT; fall back to cwd/parent of Scripts
-_root = os.environ.get("MACMONDASH_ROOT")
+# make-release.sh exports PEKAFAN_ROOT; fall back to cwd/parent of Scripts
+_root = os.environ.get("PEKAFAN_ROOT")
 if not _root:
     _root = os.path.abspath(os.path.join(os.getcwd()))
     if os.path.basename(_root) == "Scripts":
         _root = os.path.dirname(_root)
-_app = os.path.join(_root, "dist", "MacmonDash.app")
+_app = os.path.join(_root, "dist", "Pekafan.app")
 _bg = os.path.join(_root, "Resources", "dmg-background.png")
 _icns = os.path.join(_root, "Resources", "AppIcon.icns")
 
-volume_name = "MacmonDash"
+volume_name = "Pekafan"
 format = "UDZO"
 
 files = [_app]
@@ -22,7 +22,7 @@ symlinks = {"Applications": "/Applications"}
 badge_icon = _icns
 
 icon_locations = {
-    "MacmonDash.app": (140, 175),
+    "Pekafan.app": (140, 175),
     "Applications": (400, 175),
 }
 
