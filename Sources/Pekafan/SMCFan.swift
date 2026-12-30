@@ -50,6 +50,8 @@ private let kSMCHandleYPCEvent: UInt32 = 2
 private let kSMCReadKey: UInt8 = 5
 private let kSMCWriteKey: UInt8 = 6
 private let kSMCGetKeyInfo: UInt8 = 9
+/// Missing SMC key (seen on this Mac for `ZZZZ` from the key-info call).
+private let kSMCKeyNotFound: UInt8 = 0x84
 
 final class SMCClient {
   struct KeyInfo {
@@ -66,6 +68,14 @@ final class SMCClient {
   }
 
   private var conn: io_connect_t = 0
+
+  /// True when the I/O Registry publishes an `AppleSMC` service.
+  static func appleSMCPresent() -> Bool {
+    let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+    guard service != 0 else { return false }
+    IOObjectRelease(service)
+    return true
+  }
 
   @discardableResult
   func open() -> Bool {
@@ -103,6 +113,27 @@ final class SMCClient {
     input.data8 = kSMCGetKeyInfo
     guard let out = call(&input), out.result == 0 else { return nil }
     return KeyInfo(dataSize: out.keyInfo.dataSize, dataType: out.keyInfo.dataType)
+  }
+
+  /// Key-info that tells a missing key (SMC `0x84`) apart from a failed call.
+  /// `keyInfo` returns nil for both, so fan-hardware detection cannot use it.
+  enum KeyInfoLookup {
+    case info(KeyInfo)
+    case notFound
+    case failed
+  }
+
+  func keyInfoLookup(_ key: String) -> KeyInfoLookup {
+    guard conn != 0 else { return .failed }
+    var input = SMCParamStruct()
+    input.key = SMCClient.fourCC(key)
+    input.data8 = kSMCGetKeyInfo
+    guard let out = call(&input) else { return .failed }
+    if out.result == 0 {
+      return .info(KeyInfo(dataSize: out.keyInfo.dataSize, dataType: out.keyInfo.dataType))
+    }
+    if out.result == kSMCKeyNotFound { return .notFound }
+    return .failed
   }
 
   func readData(_ key: String) -> (info: KeyInfo, bytes: [UInt8])? {
@@ -173,6 +204,139 @@ final class SMCClient {
     }
     return writeData(key, bytes: Array(bytes.prefix(Int(info.dataSize))))
   }
+}
+
+/// Outcome of an SMC `FNum` probe. Used only to classify menu-bar fan UI.
+enum FNumProbe: Equatable {
+  case value(Int)
+  case keyNotFound
+  /// No `AppleSMC` service. Common in a macOS virtual machine.
+  case serviceMissing
+  case failed
+}
+
+/// Fan hardware as seen from SMC. Unknown keeps today's fan UI.
+enum FanHardware: Equatable {
+  case fanless
+  case hasFans
+  case unknown
+}
+
+/// Pure mapping from an `FNum` probe to fan hardware.
+/// `FNum` 0, a missing `FNum` key, and a missing AppleSMC service are fanless.
+/// A failed read while AppleSMC is present is unknown — not fanless.
+func classifyFanHardware(_ probe: FNumProbe) -> FanHardware {
+  switch probe {
+  case .value(0):
+    return .fanless
+  case .value(let n) where n > 0:
+    return .hasFans
+  case .value:
+    return .unknown
+  case .keyNotFound, .serviceMissing:
+    return .fanless
+  case .failed:
+    return .unknown
+  }
+}
+
+/// Apple Silicon guests report `kern.hv_vmm_present` and `hw.model` `VirtualMac…`.
+/// Those machines have no fan and no temperature sensor.
+enum MachineEnvironment {
+  static var isVirtualMac: Bool {
+    if sysctlInt32("kern.hv_vmm_present") == 1 { return true }
+    if let model = sysctlString("hw.model"), model.hasPrefix("VirtualMac") { return true }
+    return false
+  }
+
+  private static func sysctlInt32(_ name: String) -> Int32? {
+    var value: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+    return value
+  }
+
+  private static func sysctlString(_ name: String) -> String? {
+    var size = 0
+    guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 1 else { return nil }
+    var bytes = [CChar](repeating: 0, count: size)
+    guard sysctlbyname(name, &bytes, &size, nil, 0) == 0 else { return nil }
+    return String(cString: bytes)
+  }
+}
+
+enum FanHardwareSMC {
+  /// Fan hardware for the menu-bar popover. A virtual Mac has no fan.
+  static func current() -> FanHardware {
+    if MachineEnvironment.isVirtualMac { return .fanless }
+    return classifyFanHardware(readFNum())
+  }
+
+  /// Blocking `FNum` read for menu-bar fan UI. Does not write SMC.
+  static func readFNum() -> FNumProbe {
+    let smc = SMCClient()
+    guard smc.open() else {
+      return SMCClient.appleSMCPresent() ? .failed : .serviceMissing
+    }
+    defer { smc.close() }
+    switch smc.keyInfoLookup("FNum") {
+    case .notFound:
+      return .keyNotFound
+    case .failed:
+      return .failed
+    case .info(let info):
+      guard info.typeString == "ui8 ", let value = smc.readUInt8("FNum") else { return .failed }
+      return .value(Int(value))
+    }
+  }
+}
+
+/// Decode an SMC temperature by the key's data type. Unknown types are not temperatures.
+func decodeSMCTemperature(type: String, bytes: [UInt8]) -> Double? {
+  if type == "flt ", bytes.count >= 4 {
+    let raw = UInt32(bytes[0]) | UInt32(bytes[1]) << 8 | UInt32(bytes[2]) << 16 | UInt32(bytes[3]) << 24
+    return Double(Float(bitPattern: raw))
+  }
+  if type == "ui8 " || type == "flag", let b = bytes.first { return Double(b) }
+  if type.hasPrefix("fp"), bytes.count >= 2 {
+    let frac = Int(String(type.suffix(1)), radix: 16) ?? 0
+    let raw = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
+    return Double(raw) / Double(1 << frac)
+  }
+  if type == "sp78", bytes.count >= 2 {
+    let raw = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
+    return Double(raw) / 256.0
+  }
+  return nil
+}
+
+/// Menu-bar-only SMC fallback when the HID/macmon cascade has no reading.
+enum MenuBarSMCTemperature {
+  /// Apple Silicon die/battery keys first, then Intel-style SMC keys a VM may expose.
+  /// Menu-bar display only. A missing key is skipped; no value is invented.
+  static let keys = ["TCMb", "TCMz", "Tp00", "Tp01", "Tp05", "TC0P", "TC0D", "TC0E", "TB0T"]
+
+  /// First plausible SMC temperature. Does not invent a value.
+  static func reading() -> (celsius: Double, key: String)? {
+    let smc = SMCClient()
+    guard smc.open() else { return nil }
+    defer { smc.close() }
+    for key in keys {
+      guard let (info, bytes) = smc.readData(key),
+            let celsius = decodeSMCTemperature(type: info.typeString, bytes: bytes),
+            celsius > 1, celsius <= 120
+      else { continue }
+      return (celsius, key)
+    }
+    return nil
+  }
+}
+
+/// Keep a real menu-bar cascade reading; otherwise try SMC. Display-only.
+func resolvedMenuBarTemp(cascade: Double, source: String) -> (tempC: Double, source: String) {
+  if cascade > 1 { return (cascade, source) }
+  guard let smc = MenuBarSMCTemperature.reading() else { return (cascade, source) }
+  return (smc.celsius, "SMC \(smc.key)")
 }
 
 // MARK: - One-shot privileged CLI (used by daemon + install)

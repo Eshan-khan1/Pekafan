@@ -14,6 +14,9 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
   private var lastTempC: Double = 0
   private var lastTempSource = ""
   private var lastMode: AppSettings.FanControlMode = .manual
+  /// Confirmed SMC fanless. Unknown and has-fans keep today's popover.
+  private var confirmedFanless = false
+  private var popoverHost: NSView?
   var onShowDashboard: (() -> Void)?
   /// Full process exit (app-menu Quit only parks to the menu bar).
   var onQuit: (() -> Void)?
@@ -39,22 +42,18 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
       button.toolTip = "Pekafan — click for fans, right-click for menu"
     }
 
-    let totalH = pad + fanHeight + 4 + stripHeight + pad
-    let host = NSView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: totalH))
+    let host = NSView(frame: NSRect(x: 0, y: 0, width: popoverWidth, height: fanPopoverHeight))
     host.wantsLayer = true
     host.layer?.backgroundColor = tuiBackground.cgColor
 
     // Status strip under the fans (AppKit y grows upward).
-    statusStrip.frame = NSRect(x: pad, y: pad, width: popoverWidth - pad * 2, height: stripHeight)
     statusStrip.autoresizingMask = [.width, .maxYMargin]
     host.addSubview(statusStrip)
 
-    overlay.frame = NSRect(
-      x: pad, y: pad + stripHeight + 4,
-      width: popoverWidth - pad * 2, height: fanHeight
-    )
     overlay.autoresizingMask = [.width, .maxYMargin]
     host.addSubview(overlay)
+    popoverHost = host
+    layoutPopover()
 
     let controller = NSViewController()
     controller.view = host
@@ -63,6 +62,47 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
     popover.behavior = .transient
     popover.appearance = NSAppearance(named: .darkAqua)
     popover.delegate = self
+  }
+
+  /// Hide fan controls in the menu-bar popover only after SMC confirms fanless.
+  func applyFanHardware(_ hardware: FanHardware) {
+    confirmedFanless = hardware == .fanless
+    layoutPopover()
+    refreshStatusTitle()
+    if popover.isShown { refreshPopoverContents() }
+  }
+
+  private var fanPopoverHeight: CGFloat { pad + fanHeight + 4 + stripHeight + pad }
+  private var tempPopoverHeight: CGFloat { pad + stripHeight + pad }
+
+  private func layoutPopover() {
+    guard let host = popoverHost else { return }
+    let totalH = confirmedFanless ? tempPopoverHeight : fanPopoverHeight
+    host.frame = NSRect(x: 0, y: 0, width: popoverWidth, height: totalH)
+    statusStrip.showsFanControls = !confirmedFanless
+    statusStrip.frame = NSRect(x: pad, y: pad, width: popoverWidth - pad * 2, height: stripHeight)
+    overlay.isHidden = confirmedFanless
+    overlay.frame = NSRect(
+      x: pad, y: pad + stripHeight + 4,
+      width: popoverWidth - pad * 2, height: fanHeight
+    )
+    popover.contentSize = host.frame.size
+    if let button = statusItem.button {
+      button.toolTip = confirmedFanless
+        ? "Pekafan — click for temperature, right-click for menu"
+        : "Pekafan — click for fans, right-click for menu"
+    }
+  }
+
+  private func refreshPopoverContents() {
+    if !confirmedFanless {
+      overlay.animationsEnabled = true
+      overlay.update(fans: lastFans, manual0: lastManual0, manual1: lastManual1, tempC: lastTempC)
+    }
+    statusStrip.update(
+      fans: lastFans, tempC: lastTempC,
+      manual0: lastManual0, manual1: lastManual1, mode: lastMode
+    )
   }
 
   /// Title + tooltip always update; fan overlay + strip while the popover is open.
@@ -81,9 +121,7 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
     lastTempSource = tempSource
     lastMode = mode
     if popover.isShown {
-      overlay.animationsEnabled = true
-      overlay.update(fans: fans, manual0: manual0, manual1: manual1, tempC: tempC)
-      statusStrip.update(fans: fans, tempC: tempC, manual0: manual0, manual1: manual1, mode: mode)
+      refreshPopoverContents()
     }
     refreshStatusTitle()
   }
@@ -107,19 +145,23 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
     var tip = lastTempC > 1
       ? "\(AppSettings.formatTemp(lastTempC)) · \(lastTempSource.isEmpty ? "PMU TP package" : lastTempSource)"
       : "Temperature"
-    tip += lastMode == .auto ? "\nMode: Auto (thermal curve)" : "\nMode: Manual"
-    if !lastFans.isEmpty {
-      tip += "\n" + lastFans.enumerated().map { i, f in
-        let livePct = f.maxRpm > 0 ? Int((Double(f.rpm) / Double(f.maxRpm) * 100).rounded()) : 0
-        let target: String = {
-          let level = i == 0 ? lastManual0 : lastManual1
-          if let level { return " · target \(Int((level * 100).rounded()))%" }
-          return " · system auto"
-        }()
-        return "Fan \(i + 1): \(f.rpm) rpm (\(livePct)% live)\(target)"
-      }.joined(separator: "\n")
+    if confirmedFanless {
+      tip += "\nClick: temperature · Right-click: menu"
+    } else {
+      tip += lastMode == .auto ? "\nMode: Auto (thermal curve)" : "\nMode: Manual"
+      if !lastFans.isEmpty {
+        tip += "\n" + lastFans.enumerated().map { i, f in
+          let livePct = f.maxRpm > 0 ? Int((Double(f.rpm) / Double(f.maxRpm) * 100).rounded()) : 0
+          let target: String = {
+            let level = i == 0 ? lastManual0 : lastManual1
+            if let level { return " · target \(Int((level * 100).rounded()))%" }
+            return " · system auto"
+          }()
+          return "Fan \(i + 1): \(f.rpm) rpm (\(livePct)% live)\(target)"
+        }.joined(separator: "\n")
+      }
+      tip += "\nClick: fans · Right-click: menu"
     }
-    tip += "\nClick: fans · Right-click: menu"
     button.toolTip = tip
   }
 
@@ -139,12 +181,7 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
       popover.performClose(nil)
       return
     }
-    overlay.animationsEnabled = true
-    overlay.update(fans: lastFans, manual0: lastManual0, manual1: lastManual1, tempC: lastTempC)
-    statusStrip.update(
-      fans: lastFans, tempC: lastTempC,
-      manual0: lastManual0, manual1: lastManual1, mode: lastMode
-    )
+    refreshPopoverContents()
     overlay.needsLayout = true
     popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     popover.contentViewController?.view.window?.makeKey()
@@ -176,6 +213,8 @@ final class FanMenuBar: NSObject, NSPopoverDelegate {
 
 /// Single-line live readout under the fan sliders in the menu-bar popover.
 final class FanStatusStripView: NSView {
+  /// False on a confirmed fanless Mac: temperature only, no AUTO/MANUAL/target/fans.
+  var showsFanControls = true
   private let line1 = NSTextField(labelWithString: "—")
 
   override init(frame: NSRect) {
@@ -209,6 +248,11 @@ final class FanStatusStripView: NSView {
     mode: AppSettings.FanControlMode
   ) {
     let temp = tempC > 1 ? AppSettings.formatTemp(tempC) : "--"
+    if !showsFanControls {
+      line1.stringValue = temp
+      applyTheme()
+      return
+    }
     let modeStr = mode == .auto ? "AUTO" : "MANUAL"
     let tgt: String = {
       if let m0 = manual0 { return "tgt \(Int((m0 * 100).rounded()))%" }

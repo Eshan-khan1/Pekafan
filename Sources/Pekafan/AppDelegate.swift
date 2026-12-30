@@ -138,6 +138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     overlay.onSlider1 = { [weak self] v in self?.userMovedSlider(index: 1, level: v) }
     self.fanOverlay = overlay
     fanMenu.install()
+    // A VM, a missing AppleSMC, FNum 0, or a missing FNum key means no fan.
+    // A failed SMC read on a real Mac keeps today's fan popover.
+    fanMenu.applyFanHardware(FanHardwareSMC.current())
     probeMenuBarTemp(force: true)
     fanMenu.onShowDashboard = { [weak self] in self?.showMainWindow(nil) }
     fanMenu.onQuit = { [weak self] in self?.quitFully(nil) }
@@ -313,13 +316,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       releaseAutoFans(reason: "settings-manual")
     }
     applyDashboardSample(lastMetrics)
+    let menuTemp = resolvedMenuBarTemp(
+      cascade: lastMetrics.menuBarTemp,
+      source: lastMetrics.menuBarTempSource
+    )
     fanMenu.update(
       fans: lastMetrics.fans,
       manual0: sliderDisplay0(),
       manual1: sliderDisplay1(),
-      tempC: lastMetrics.menuBarTemp,
+      tempC: menuTemp.tempC,
       mode: AppSettings.fanControlMode,
-      tempSource: lastMetrics.menuBarTempSource
+      tempSource: menuTemp.source
     )
     if window?.isVisible == true {
       fanOverlay?.update(
@@ -765,10 +772,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
       if dashboardUp {
         self.fanOverlay?.update(fans: fans, manual0: d0, manual1: d1, tempC: tempC)
       }
+      let menuTemp = resolvedMenuBarTemp(
+        cascade: m.menuBarTemp, source: m.menuBarTempSource
+      )
       self.fanMenu.update(
-        fans: fans, manual0: d0, manual1: d1, tempC: m.menuBarTemp,
+        fans: fans, manual0: d0, manual1: d1, tempC: menuTemp.tempC,
         mode: AppSettings.fanControlMode,
-        tempSource: m.menuBarTempSource
+        tempSource: menuTemp.source
       )
     }
     metricsPipe.onUnexpectedExit = { [weak self] in
@@ -825,8 +835,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
     if !force, Date().timeIntervalSince(lastPipeTempAt) <= 6 { return }
     DispatchQueue.global(qos: .utility).async { [weak self] in
       let pkg = TempProbe.sample()
-      let tempC = pkg.displayFallback
-      guard tempC > 1 else { return }
+      let cascade = pkg.displayFallback
       let source: String = {
         if pkg.hottest > 1 { return "PMU TP package" }
         if pkg.dieFallback > 1 { return "Die sensor" }
@@ -834,6 +843,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
         if pkg.battery > 1 { return "Battery sensor" }
         return ""
       }()
+      let resolved = resolvedMenuBarTemp(cascade: cascade, source: source)
+      guard resolved.tempC > 1 else { return }
       DispatchQueue.main.async {
         guard let self else { return }
         if !force, Date().timeIntervalSince(self.lastPipeTempAt) <= 6 { return }
@@ -843,9 +854,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, LocalP
           fans: self.lastMetrics.fans,
           manual0: self.sliderDisplay0(),
           manual1: self.sliderDisplay1(),
-          tempC: tempC,
+          tempC: resolved.tempC,
           mode: AppSettings.fanControlMode,
-          tempSource: source
+          tempSource: resolved.source
         )
       }
     }
